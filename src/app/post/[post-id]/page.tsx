@@ -7,6 +7,7 @@ import {
 } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
+import { PostTableOfContents } from "@/components/postTableOfContents";
 import { getPostById } from "@/lib/db/postActions";
 import { MDXRemote } from "next-mdx-remote/rsc";
 import {
@@ -51,9 +52,9 @@ const mdxComponents = {
   PopoverContent: (props: any) => <PopoverContent className="w-screen md:w-2xl" {...props} />,
   AlertCircleIcon: (props: any) => <AlertCircleIcon className="w-4 h-4 inline-block align-middle" {...props} />,
   BookOpenIcon: (props: any) => <BookOpenIcon className="w-4 h-4 inline-block align-middle" {...props} />,
-  h1: (props: any) => <h1 className="text-3xl font-bold mt-3 mb-3 flex items-center gap-1 flex-wrap" {...props} />,
-  h2: (props: any) => <h2 className="text-xl font-semibold mt-2 mb-1 flex items-center gap-1 flex-wrap" {...props} />,
-  h3: (props: any) => <h3 className="text-lg font-semibold mt-2 mb-1 flex items-center gap-1 flex-wrap" {...props} />,
+  h1: (props: any) => <h1 tabIndex={-1} className="scroll-mt-8 text-3xl font-bold mt-3 mb-3 flex items-center gap-1 flex-wrap" {...props} />,
+  h2: (props: any) => <h2 tabIndex={-1} className="scroll-mt-8 text-xl font-semibold mt-2 mb-1 flex items-center gap-1 flex-wrap" {...props} />,
+  h3: (props: any) => <h3 tabIndex={-1} className="scroll-mt-8 text-lg font-semibold mt-2 mb-1 flex items-center gap-1 flex-wrap" {...props} />,
   p: (props: any) => <p className="not-first:mt-1 wrap-break-word" {...props} />,
   a: (props: any) => <a className="font-medium text-primary underline underline-offset-4" target="_blank" rel="noopener noreferrer" {...props} />,
 };
@@ -139,27 +140,7 @@ const postPage = async ({
           }}
         />
       </article>
-      <aside className="hidden lg:block w-64 shrink-0">
-        <div className="sticky top-20">
-          <h4 className="text-sm font-semibold uppercase tracking-wider mb-4 text-muted-foreground">
-            On this page
-          </h4>
-          <nav className="flex flex-col gap-2 text-sm">
-            {headings.map((heading) => (
-              <a 
-                key={heading.id} 
-                href={`#${heading.id}`}
-                className={`home-link text-muted-foreground hover:text-foreground transition-colors ${
-                  heading.level === 3 ? 'ml-3' : '' // Indent H3s
-                } ${heading.level === 4 ? 'ml-6' : ''
-                } `}
-              >
-                {heading.text}
-              </a>
-            ))}
-          </nav>
-        </div>
-      </aside>
+      <PostTableOfContents headings={headings} />
     </div>
   );
 }

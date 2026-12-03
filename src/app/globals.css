@@ -198,6 +198,38 @@ main {
     scrollbar-width: none;
   }
 
+  .toc-nav {
+    scroll-target-group: auto;
+    --scrollbar-thumb: var(--muted-foreground);
+    --scrollbar-track: transparent;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  .toc-nav a[aria-current="true"] {
+    color: var(--foreground);
+    font-weight: 600;
+  }
+
+  @supports not (scrollbar-color: auto) {
+    .toc-nav {
+      scrollbar-width: auto;
+    }
+
+    .toc-nav::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    .toc-nav::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 9999px;
+    }
+
+    .toc-nav::-webkit-scrollbar-track {
+      background: var(--scrollbar-track);
+    }
+  }
+
   .home-link {
     position: relative;
     width: fit-content;
