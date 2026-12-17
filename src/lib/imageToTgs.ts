@@ -213,10 +213,11 @@ const createLottie = (
   });
 
   return {
+    tgs: 1,
     v: "5.7.4",
-    fr: 30,
+    fr: 60,
     ip: 0,
-    op: 90,
+    op: 180,
     w: canvasSize,
     h: canvasSize,
     nm: "Raster thumbnail",
@@ -238,7 +239,7 @@ const createLottie = (
       ao: 0,
       shapes: groups,
       ip: 0,
-      op: 90,
+      op: 180,
       st: 0,
       bm: 0,
     }],

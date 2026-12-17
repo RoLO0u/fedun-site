@@ -60,8 +60,20 @@ const getOwnedSticker = async (
   return { ...ownedSet, sticker };
 };
 
+const fetchTelegram = async (url: string, init?: RequestInit) => {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    console.error("Telegram API request failed:", error);
+    throw new StickerSetActionError(
+      "Could not reach Telegram. Please try again.",
+      502,
+    );
+  }
+};
+
 const callTelegram = async (method: string, body: unknown) => {
-  const response = await fetch(getBotApiUrl(method), {
+  const response = await fetchTelegram(getBotApiUrl(method), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -120,7 +132,11 @@ const parsePngDimensions = (data: Buffer) => {
 };
 
 const parseWebpDimensions = (data: Buffer) => {
-  if (data.toString("ascii", 0, 4) !== "RIFF" || data.toString("ascii", 8, 12) !== "WEBP") {
+  if (
+    data.length < 12 ||
+    data.toString("ascii", 0, 4) !== "RIFF" ||
+    data.toString("ascii", 8, 12) !== "WEBP"
+  ) {
     throw new StickerSetActionError("The WEBP file is invalid.", 400);
   }
 
@@ -162,7 +178,7 @@ const parseWebpDimensions = (data: Buffer) => {
       };
     }
 
-    offset = chunk + 8 + chunkSize + (chunkSize % 2);
+    offset = chunk + chunkSize + (chunkSize % 2);
   }
 
   throw new StickerSetActionError("The WEBP file is invalid.", 400);
@@ -337,6 +353,16 @@ export const getStickerFileUrl = async (fileId: string) => {
   return `/api/sticker-set/get-file?path=${encodeURIComponent(filePath)}&v=2`;
 }
 
+export const getStickerSetCount = async (userEmail: string) => {
+  const packs = (await telegram_db
+    .select({ packs: users.packs })
+    .from(users)
+    .where(eq(users.email, userEmail))
+  ).at(0)?.packs;
+
+  return packs?.length ?? 0;
+};
+
 export const getAllStickerSets = async (userEmail: string) => {
   const stickerSetsId = (await telegram_db.select().from(users).where(eq(users.email, userEmail)))
     .at(0)?.packs || [];
@@ -404,6 +430,178 @@ export const setStickerSetPosition = async (
   });
 };
 
+let cachedBotWatermark: string | null = null;
+
+const getBotWatermark = async () => {
+  if (SET_WATERMARK) return SET_WATERMARK;
+  if (cachedBotWatermark) return cachedBotWatermark;
+
+  const response = await fetchTelegram(getBotApiUrl("getMe"), { cache: "no-store" });
+  const data: unknown = await response.json().catch(() => null);
+  if (
+    !response.ok ||
+    !data ||
+    typeof data !== "object" ||
+    !("ok" in data) ||
+    data.ok !== true ||
+    !("result" in data) ||
+    !data.result ||
+    typeof data.result !== "object" ||
+    !("username" in data.result) ||
+    typeof data.result.username !== "string" ||
+    !data.result.username
+  ) {
+    throw new StickerSetActionError("Could not determine the Telegram bot username.", 502);
+  }
+
+  cachedBotWatermark = `_by_${data.result.username}`;
+  return cachedBotWatermark;
+};
+
+export const createStickerSet = async (
+  userEmail: string,
+  title: string,
+  shortName: string,
+  stickerType: "regular" | "custom_emoji",
+  file: File,
+  emojiList: string[],
+) => {
+  const normalizedTitle = title.trim();
+  const titleLength = [...normalizedTitle].length;
+  if (titleLength < 1 || titleLength > 64) {
+    throw new StickerSetActionError(
+      "Sticker set titles must be between 1 and 64 characters.",
+      400,
+    );
+  }
+
+  assertEmojiList(emojiList);
+
+  const owner = (await telegram_db
+    .select({ userId: users.userId, packs: users.packs })
+    .from(users)
+    .where(eq(users.email, userEmail))
+  ).at(0);
+
+  if (!owner) {
+    throw new StickerSetActionError("Link your Telegram account before creating a sticker set.", 400);
+  }
+
+  const userId = Number(owner.userId);
+  if (!Number.isSafeInteger(userId)) {
+    throw new StickerSetActionError("Sticker set owner ID is invalid.", 500);
+  }
+
+  const watermark = await getBotWatermark();
+  let baseName = shortName.trim();
+  if (baseName.toLowerCase().endsWith(watermark.toLowerCase())) {
+    baseName = baseName.slice(0, -watermark.length);
+  }
+
+  const maxBaseLength = 64 - watermark.length;
+  if (
+    !baseName ||
+    baseName.length > maxBaseLength ||
+    !/^[A-Za-z][A-Za-z0-9_]*$/.test(baseName) ||
+    baseName.includes("__") ||
+    baseName.endsWith("_")
+  ) {
+    throw new StickerSetActionError(
+      `Short name must start with a letter, use only English letters, numbers, and single underscores, not end with an underscore, and be at most ${maxBaseLength} characters.`,
+      400,
+    );
+  }
+
+  const fullName = `${baseName}${watermark}`;
+  const storedPackName = SET_WATERMARK ? baseName : fullName;
+
+  const existingPacks = owner.packs ?? [];
+  if (
+    existingPacks.some(
+      (packName) =>
+        packName.toLowerCase() === storedPackName.toLowerCase() ||
+        packName.toLowerCase() === fullName.toLowerCase(),
+    )
+  ) {
+    throw new StickerSetActionError("You already have a sticker set with this short name.", 409);
+  }
+
+  const extension = file.name.toLowerCase().split(".").pop();
+  const maxFileSize = extension === "png" || extension === "webp"
+    ? 512 * 1024
+    : extension === "tgs"
+      ? 64 * 1024
+      : extension === "webm"
+        ? 256 * 1024
+        : undefined;
+  if (!maxFileSize) {
+    throw new StickerSetActionError(
+      "Use a PNG, WEBP, TGS, or WEBM sticker file.",
+      400,
+    );
+  }
+  if (file.size > maxFileSize) {
+    throw new StickerSetActionError("The sticker file exceeds Telegram's size limit.", 413);
+  }
+
+  const fileData = Buffer.from(await file.arrayBuffer());
+  const format = validateStickerFile(file.name, fileData, stickerType);
+
+  const payload = new FormData();
+  payload.set("user_id", String(userId));
+  payload.set("name", fullName);
+  payload.set("title", normalizedTitle);
+  payload.set("sticker_type", stickerType);
+  payload.set(
+    "stickers",
+    JSON.stringify([
+      {
+        sticker: "attach://sticker_file_0",
+        format,
+        emoji_list: emojiList,
+      },
+    ]),
+  );
+  payload.set(
+    "sticker_file_0",
+    new Blob([fileData], { type: file.type || "application/octet-stream" }),
+    `sticker.${extension}`,
+  );
+
+  const response = await fetchTelegram(getBotApiUrl("createNewStickerSet"), {
+    method: "POST",
+    body: payload,
+    cache: "no-store",
+  });
+  const data: unknown = await response.json().catch(() => null);
+
+  if (
+    !response.ok ||
+    !data ||
+    typeof data !== "object" ||
+    !("ok" in data) ||
+    data.ok !== true
+  ) {
+    const description =
+      data && typeof data === "object" && "description" in data &&
+      typeof data.description === "string"
+        ? data.description
+        : "Telegram rejected creating the sticker set.";
+    throw new StickerSetActionError(description, 502);
+  }
+
+  if (!("result" in data) || data.result !== true) {
+    throw new StickerSetActionError("Telegram did not confirm sticker set creation.", 502);
+  }
+
+  await telegram_db
+    .update(users)
+    .set({ packs: [...existingPacks, storedPackName] })
+    .where(eq(users.userId, owner.userId));
+
+  return { name: fullName };
+};
+
 export const addStickerToSet = async (
   userEmail: string,
   setName: string,
@@ -451,10 +649,10 @@ export const addStickerToSet = async (
   stickerData.set(
     "sticker_file",
     new Blob([fileData], { type: file.type || "application/octet-stream" }),
-    file.name,
+    `sticker.${extension}`,
   );
 
-  const response = await fetch(getBotApiUrl("addStickerToSet"), {
+  const response = await fetchTelegram(getBotApiUrl("addStickerToSet"), {
     method: "POST",
     body: stickerData,
     cache: "no-store",
@@ -491,26 +689,27 @@ export const setStickerSetThumbnail = async (
   file: File,
 ) => {
   const { userId, stickerSet } = await getOwnedStickerSet(userEmail, setName);
-  const firstSticker = stickerSet.stickers[0];
-  if (!firstSticker) {
+  if (!stickerSet.stickers.length) {
     throw new StickerSetActionError("This sticker set has no stickers.", 400);
   }
 
-  const format: StickerFormat = firstSticker.is_video
-    ? "video"
-    : firstSticker.is_animated
-      ? "animated"
-      : "static";
   const extension = file.name.toLowerCase().split(".").pop();
-  const expectedExtensions =
-    format === "static" ? ["png", "webp"] : format === "animated" ? ["tgs"] : ["webm"];
-  const maxFileSize = format === "static" ? 128 * 1024 : 32 * 1024;
-  if (!extension || !expectedExtensions.includes(extension)) {
+  const format: StickerFormat | null =
+    extension === "png" || extension === "webp"
+      ? "static"
+      : extension === "tgs"
+        ? "animated"
+        : extension === "webm"
+          ? "video"
+          : null;
+  if (!format) {
     throw new StickerSetActionError(
-      `Use a ${expectedExtensions.join(" or ").toUpperCase()} thumbnail for this sticker set.`,
+      "Use a PNG, WEBP, TGS, or WEBM thumbnail file.",
       400,
     );
   }
+
+  const maxFileSize = format === "static" ? 128 * 1024 : 32 * 1024;
   if (file.size > maxFileSize) {
     throw new StickerSetActionError(
       `The thumbnail must not exceed ${Math.round(maxFileSize / 1024)} KB.`,
@@ -528,11 +727,19 @@ export const setStickerSetThumbnail = async (
         400,
       );
     }
-  } else if (
-    format === "animated" &&
-    (fileData.length < 2 || fileData[0] !== 0x1f || fileData[1] !== 0x8b)
-  ) {
-    throw new StickerSetActionError("The TGS thumbnail is invalid.", 400);
+  } else if (format === "animated") {
+    if (fileData.length < 2 || fileData[0] !== 0x1f || fileData[1] !== 0x8b) {
+      throw new StickerSetActionError("The TGS thumbnail is invalid.", 400);
+    }
+    try {
+      const json = gunzipSync(fileData, { maxOutputLength: 5 * 1024 * 1024 }).toString("utf8");
+      const parsed: unknown = JSON.parse(json);
+      if (!parsed || typeof parsed !== "object") {
+        throw new Error("Invalid TGS JSON");
+      }
+    } catch {
+      throw new StickerSetActionError("The TGS thumbnail is invalid.", 400);
+    }
   } else if (
     format === "video" &&
     (fileData.length < 4 ||
@@ -545,9 +752,8 @@ export const setStickerSetThumbnail = async (
   thumbnailData.set("user_id", String(userId));
   thumbnailData.set("name", setName);
   thumbnailData.set("format", format);
-  thumbnailData.set("thumbnail", "attach://thumbnail_file");
   thumbnailData.set(
-    "thumbnail_file",
+    "thumbnail",
     new Blob(
       [fileData],
       {
@@ -561,10 +767,10 @@ export const setStickerSetThumbnail = async (
                 : "image/webp",
       },
     ),
-    file.name,
+    `thumbnail.${extension}`,
   );
 
-  const response = await fetch(getBotApiUrl("setStickerSetThumbnail"), {
+  const response = await fetchTelegram(getBotApiUrl("setStickerSetThumbnail"), {
     method: "POST",
     body: thumbnailData,
     cache: "no-store",
@@ -641,6 +847,85 @@ export const renameStickerSet = async (
     name: setName,
     title: normalizedTitle,
   });
+};
+
+export const deleteStickerSet = async (
+  userEmail: string,
+  setName: string,
+) => {
+  const owner = (await telegram_db
+    .select({ userId: users.userId, packs: users.packs })
+    .from(users)
+    .where(eq(users.email, userEmail))
+  ).at(0);
+
+  const ownsSet = owner?.packs?.some(
+    (packName) =>
+      packName === setName ||
+      Boolean(SET_WATERMARK && `${packName}${SET_WATERMARK}` === setName),
+  );
+  if (!owner || !ownsSet) {
+    throw new StickerSetActionError("Sticker set not found.", 404);
+  }
+
+  const telegramSetName =
+    SET_WATERMARK && !setName.endsWith(SET_WATERMARK) && owner.packs?.includes(setName)
+      ? `${setName}${SET_WATERMARK}`
+      : setName;
+
+  await callTelegram("deleteStickerSet", { name: telegramSetName });
+
+  const remainingPacks = (owner.packs ?? []).filter(
+    (packName) =>
+      packName !== setName &&
+      packName !== telegramSetName &&
+      !(SET_WATERMARK && `${packName}${SET_WATERMARK}` === telegramSetName),
+  );
+
+  await telegram_db
+    .update(users)
+    .set({ packs: remainingPacks })
+    .where(eq(users.userId, owner.userId));
+
+  return true;
+};
+
+export const sendStickerToUser = async (
+  userEmail: string,
+  setName: string,
+  stickerId: string,
+) => {
+  const { userId, sticker } = await getOwnedSticker(userEmail, setName, stickerId);
+
+  const response = await fetchTelegram(getBotApiUrl("sendSticker"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: userId,
+      sticker: sticker.file_id,
+    }),
+    cache: "no-store",
+  });
+  const data: unknown = await response.json().catch(() => null);
+
+  if (
+    !response.ok ||
+    !data ||
+    typeof data !== "object" ||
+    !("ok" in data) ||
+    data.ok !== true
+  ) {
+    const description =
+      data &&
+      typeof data === "object" &&
+      "description" in data &&
+      typeof data.description === "string"
+        ? data.description
+        : "Telegram rejected sending the sticker.";
+    throw new StickerSetActionError(description, 502);
+  }
+
+  return true;
 };
 
 export const deleteStickerFromSet = async (

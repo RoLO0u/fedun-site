@@ -27,11 +27,15 @@ import {
   MoreHorizontalIcon,
   MoveIcon,
   PencilIcon,
+  SendIcon,
+  SmileIcon,
+  StickerIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { toast } from "sonner";
-import { DotLottieReact } from "@lottiefiles/dotlottie-react";
+import { DotLottieReact, type DotLottie } from "@lottiefiles/dotlottie-react";
 import { StickerEmojiInput, parseStickerEmojiList } from "./stickerEmojiInput";
 import {
   AlertDialog,
@@ -91,12 +95,22 @@ const AnimatedSticker = ({
   onThumbnailSourceReady?: (source: HTMLCanvasElement | HTMLImageElement | null) => void,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const onThumbnailSourceReadyRef = useRef(onThumbnailSourceReady);
+  onThumbnailSourceReadyRef.current = onThumbnailSourceReady;
+
+  const [dotLottie, setDotLottie] = useState<DotLottie | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [thumbnailFailed, setThumbnailFailed] = useState(false);
   const [lottieJson, setLottieJson] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    setFailed(false);
+    setLoading(true);
+    setThumbnailFailed(false);
+    setLottieJson(null);
+
     const loadAndDecompressTgs = async () => {
       try {
         const response = await fetch(stickerUrl);
@@ -114,16 +128,61 @@ const AnimatedSticker = ({
               ),
             ).text()
           : new TextDecoder().decode(compressed);
-        setLottieJson(jsonText);
+        if (!cancelled) {
+          setLottieJson(jsonText);
+        }
       } catch (error) {
         console.error("Failed to load or unpack TGS file:", error);
+        if (!cancelled) {
+          setFailed(true);
+          setLoading(false);
+          onThumbnailSourceReadyRef.current?.(null);
+        }
       }
-    }
+    };
 
-    loadAndDecompressTgs();
+    void loadAndDecompressTgs();
+    return () => {
+      cancelled = true;
+    };
   }, [stickerUrl]);
 
-  if (failed || !lottieJson) {
+  useEffect(() => {
+    if (!dotLottie) return;
+
+    const notifyReady = () => {
+      setLoading(false);
+      const canvas =
+        dotLottie.canvas instanceof HTMLCanvasElement
+          ? dotLottie.canvas
+          : containerRef.current?.querySelector("canvas") ?? null;
+      if (canvas) {
+        onThumbnailSourceReadyRef.current?.(canvas);
+      }
+    };
+
+    const handleLoadError = () => {
+      setFailed(true);
+      setLoading(false);
+      onThumbnailSourceReadyRef.current?.(null);
+    };
+
+    dotLottie.addEventListener("load", notifyReady);
+    dotLottie.addEventListener("render", notifyReady);
+    dotLottie.addEventListener("loadError", handleLoadError);
+    if (dotLottie.isLoaded) {
+      notifyReady();
+    }
+
+    return () => {
+      dotLottie.removeEventListener("load", notifyReady);
+      dotLottie.removeEventListener("render", notifyReady);
+      dotLottie.removeEventListener("loadError", handleLoadError);
+      onThumbnailSourceReadyRef.current?.(null);
+    };
+  }, [dotLottie]);
+
+  if (failed) {
     if (thumbnailUrl && !thumbnailFailed) {
       return (
         <Image
@@ -133,7 +192,7 @@ const AnimatedSticker = ({
           unoptimized
           alt={`${stickerSetTitle} sticker ${index}`}
           className={className}
-          onLoad={(event) => onThumbnailSourceReady?.(event.currentTarget)}
+          onLoad={(event) => onThumbnailSourceReadyRef.current?.(event.currentTarget)}
           onError={() => setThumbnailFailed(true)}
         />
       );
@@ -145,6 +204,17 @@ const AnimatedSticker = ({
     );
   }
 
+  if (!lottieJson) {
+    return (
+      <div className={`${className} relative flex items-center justify-center`} aria-busy="true">
+        <Loader2Icon
+          className="h-6 w-6 animate-spin text-muted-foreground"
+          aria-label={`Loading sticker ${index}`}
+        />
+      </div>
+    );
+  }
+
   return (
     <div ref={containerRef} className={`${className} relative`} aria-busy={loading}>
       <DotLottieReact
@@ -152,20 +222,11 @@ const AnimatedSticker = ({
         autoplay
         loop
         style={{ width: '100%', height: '100%' }}
-        onLoad={() => {
-          setLoading(false);
-          onThumbnailSourceReady?.(
-            containerRef.current?.querySelector("canvas") ?? null,
-          );
-        }}
-        onError={() => {
-          setFailed(true);
-          onThumbnailSourceReady?.(null);
-        }}
+        dotLottieRefCallback={setDotLottie}
       />
-      {!lottieJson && (
+      {loading && (
         <Loader2Icon
-          className="absolute inset-1/2 h-8 w-8 -translate-x-1/2 -translate-y-1/2 animate-spin"
+          className="absolute inset-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2 animate-spin text-muted-foreground"
           aria-label={`Loading sticker ${index}`}
         />
       )}
@@ -355,8 +416,135 @@ export const RenderSticker = ({
       unoptimized
       alt={`${stickerSetTitle} sticker ${index}`}
       className={className}
+      onLoad={(event) => onThumbnailSourceReady?.(event.currentTarget)}
+      onError={() => onThumbnailSourceReady?.(null)}
     />
-  )
+  );
+};
+
+const getMediaFormatFromUrl = (url: string): "video" | "animated" | "static" => {
+  try {
+    const parsed = new URL(url, "http://localhost");
+    const targetPath = parsed.searchParams.get("path") ?? parsed.pathname;
+    const extension = targetPath.split(".").pop()?.toLowerCase();
+    if (extension === "webm") return "video";
+    if (extension === "tgs") return "animated";
+  } catch {
+    const lower = url.toLowerCase();
+    if (lower.includes(".webm")) return "video";
+    if (lower.includes(".tgs")) return "animated";
+  }
+  return "static";
+};
+
+export const RenderThumbnail = ({
+  thumbnailUrl,
+  stickerSetTitle,
+  className,
+}: {
+  thumbnailUrl: string;
+  stickerSetTitle: string;
+  className: string;
+}) => {
+  const format = getMediaFormatFromUrl(thumbnailUrl);
+  if (format === "video") {
+    return (
+      <VideoSticker
+        sticker={{
+          file_id: thumbnailUrl,
+          file_unique_id: thumbnailUrl,
+          type: "regular",
+          width: 100,
+          height: 100,
+          is_animated: false,
+          is_video: true,
+        }}
+        index={1}
+        stickerSetTitle={stickerSetTitle}
+        stickerUrl={thumbnailUrl}
+        className={className}
+      />
+    );
+  }
+  if (format === "animated") {
+    return (
+      <AnimatedSticker
+        index={1}
+        stickerSetTitle={stickerSetTitle}
+        stickerUrl={thumbnailUrl}
+        className={className}
+      />
+    );
+  }
+  return (
+    <Image
+      width={50}
+      height={50}
+      src={thumbnailUrl}
+      unoptimized
+      alt={`${stickerSetTitle} thumbnail`}
+      className={className}
+    />
+  );
+};
+
+export const getTelegramStickerSetUrl = (
+  stickerSet: Pick<StickerSet, "name" | "sticker_type">,
+) =>
+  stickerSet.sticker_type === "custom_emoji"
+    ? `https://t.me/addemoji/${encodeURIComponent(stickerSet.name)}`
+    : `https://t.me/addstickers/${encodeURIComponent(stickerSet.name)}`;
+
+export const getTelegramShareSetUrl = (
+  stickerSet: Pick<StickerSet, "name" | "title" | "sticker_type">,
+) => {
+  const setUrl = getTelegramStickerSetUrl(stickerSet);
+  return `https://t.me/share/url?url=${encodeURIComponent(setUrl)}&text=${encodeURIComponent(stickerSet.title)}`;
+};
+
+export const StickerSetTypeBadge = ({
+  stickerType,
+  compact = false,
+  className,
+}: {
+  stickerType: string;
+  compact?: boolean;
+  className?: string;
+}) => {
+  const isEmoji = stickerType === "custom_emoji";
+  const isMask = stickerType === "mask";
+  const label = isEmoji
+    ? compact
+      ? "Emoji"
+      : "Emoji set"
+    : isMask
+      ? compact
+        ? "Mask"
+        : "Mask set"
+      : compact
+        ? "Stickers"
+        : "Sticker set";
+
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded-full border font-medium",
+        compact ? "px-1.5 py-0.5 text-[10px] leading-none" : "px-2 py-0.5 text-xs",
+        isEmoji
+          ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+          : "border-border bg-muted/60 text-muted-foreground",
+        className,
+      )}
+    >
+      {!compact &&
+        (isEmoji ? (
+          <SmileIcon className="size-3" aria-hidden="true" />
+        ) : (
+          <StickerIcon className="size-3" aria-hidden="true" />
+        ))}
+      {label}
+    </span>
+  );
 };
 
 const SortableSticker = ({
@@ -366,6 +554,7 @@ const SortableSticker = ({
   stickerSetTitle,
   stickerUrl,
   onDeleteSticker,
+  onSendSticker,
   selectionMode,
   isSelected,
   onStartSelection,
@@ -379,6 +568,7 @@ const SortableSticker = ({
   stickerSetTitle: string,
   stickerUrl: string,
   onDeleteSticker?: (sticker: Sticker) => Promise<boolean>,
+  onSendSticker?: (sticker: Sticker) => Promise<boolean>,
   selectionMode: boolean,
   isSelected: boolean,
   onStartSelection: (stickerId: string) => void,
@@ -397,10 +587,11 @@ const SortableSticker = ({
   const [emojiListText, setEmojiListText] = useState(initialEmojiList);
   const [emojiSaveStatus, setEmojiSaveStatus] = useState<"saved" | "saving" | "error" | "invalid">("saved");
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isSending, setIsSending] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [emojiDialogOpen, setEmojiDialogOpen] = useState(false);
   const lastSavedEmojiList = useRef(initialEmojiList);
-  const hasActions = Boolean(onDeleteSticker || onSetStickerEmojiList);
+  const hasActions = Boolean(onDeleteSticker || onSetStickerEmojiList || onSendSticker);
   const fileExtension = sticker.is_video ? "webm" : sticker.is_animated ? "tgs" : "webp";
   const downloadFileName = `sticker-${index}.${fileExtension}`;
 
@@ -439,6 +630,16 @@ const SortableSticker = ({
       if (deleted) setDeleteDialogOpen(false);
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const sendSticker = async () => {
+    if (!onSendSticker || isSending) return;
+    setIsSending(true);
+    try {
+      await onSendSticker(sticker);
+    } finally {
+      setIsSending(false);
     }
   };
 
@@ -514,6 +715,12 @@ const SortableSticker = ({
                 Download sticker
               </a>
             </ContextMenuItem>
+            {onSendSticker && (
+              <ContextMenuItem disabled={isSending} onSelect={() => void sendSticker()}>
+                <SendIcon />
+                {isSending ? "Sending…" : "Send to me in Telegram"}
+              </ContextMenuItem>
+            )}
             {onSetStickerEmojiList && (
               <ContextMenuItem onSelect={() => setEmojiDialogOpen(true)}>
                 <PencilIcon />
@@ -566,6 +773,12 @@ const SortableSticker = ({
                   Download sticker
                 </a>
               </DropdownMenuItem>
+              {onSendSticker && (
+                <DropdownMenuItem disabled={isSending} onSelect={() => void sendSticker()}>
+                  <SendIcon />
+                  {isSending ? "Sending…" : "Send to me in Telegram"}
+                </DropdownMenuItem>
+              )}
               {onSetStickerEmojiList && (
                 <DropdownMenuItem onSelect={() => setEmojiDialogOpen(true)}>
                   <PencilIcon />
@@ -650,6 +863,9 @@ export const StickerSetSortable = ({
   onDeleteSticker,
   onDeleteStickers,
   onSetStickerEmojiList,
+  onSendSticker,
+  selectionMode: controlledSelectionMode,
+  onSelectionModeChange,
 }: {
   stickerSet: StickerSet,
   stickerItems: Array<{ sticker: Sticker, url: string }>,
@@ -657,8 +873,19 @@ export const StickerSetSortable = ({
   onDeleteSticker?: (sticker: Sticker) => Promise<boolean>,
   onDeleteStickers?: (stickers: Sticker[]) => Promise<boolean>,
   onSetStickerEmojiList?: (sticker: Sticker, emojiList: string[]) => Promise<boolean>,
+  onSendSticker?: (sticker: Sticker) => Promise<boolean>,
+  selectionMode?: boolean,
+  onSelectionModeChange?: (active: boolean) => void,
 }) => {
-  const [selectionMode, setSelectionMode] = useState(false);
+  const [internalSelectionMode, setInternalSelectionMode] = useState(false);
+  const isControlledSelection = controlledSelectionMode !== undefined;
+  const selectionMode = isControlledSelection ? controlledSelectionMode : internalSelectionMode;
+  const setSelectionMode = (active: boolean) => {
+    if (!isControlledSelection) {
+      setInternalSelectionMode(active);
+    }
+    onSelectionModeChange?.(active);
+  };
   const [selectedStickerIds, setSelectedStickerIds] = useState<Set<string>>(new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [isBulkDeleting, setIsBulkDeleting] = useState(false);
@@ -766,7 +993,7 @@ export const StickerSetSortable = ({
   return (
     <>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-        {onDeleteStickers && stickerItems.length > 0 && (
+        {onDeleteStickers && stickerItems.length > 0 && (selectionMode || !isControlledSelection) && (
           <div className="mb-3 flex w-full flex-wrap items-center justify-between gap-2">
             {selectionMode ? (
               <>
@@ -799,6 +1026,7 @@ export const StickerSetSortable = ({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="ml-auto"
                 onClick={() => setSelectionMode(true)}
               >
                 Select multiple
@@ -818,6 +1046,7 @@ export const StickerSetSortable = ({
                   stickerSetTitle={stickerSet.title}
                   stickerUrl={url}
                   onDeleteSticker={onDeleteSticker}
+                  onSendSticker={onSendSticker}
                   selectionMode={selectionMode}
                   isSelected={selectedStickerIds.has(sticker.file_id)}
                   onStartSelection={startSelectionWithSticker}
@@ -833,11 +1062,22 @@ export const StickerSetSortable = ({
                 <div key={sticker.file_id} className="flex h-26 w-26 items-center justify-center">
                   <Loader2Icon className="h-8 w-8 animate-spin" aria-label={`Loading sticker ${index + 1}`} />
                 </div>
-            )) :
-              Array.from({ length: 16 }).map((_, i) => (
-                <Skeleton key={i} className="h-26 w-26" />
+            )) : stickerSet.stickers.length ? (
+              stickerSet.stickers.map((sticker) => (
+                <Skeleton
+                  key={sticker.file_id}
+                  className={
+                    onDeleteSticker || onSetStickerEmojiList
+                      ? "h-[114px] w-32 rounded-md"
+                      : "h-26 w-26"
+                  }
+                />
               ))
-            }
+            ) : (
+              <p className="py-4 text-sm text-muted-foreground">
+                This sticker set has no stickers.
+              </p>
+            )}
           </div>
         </SortableContext>
       </DndContext>
@@ -903,27 +1143,28 @@ export const StickerSetDialog = ({
   }, [open, stickerSet.stickers]);
 
   return (
-    <DialogContent>
-      <DialogHeader>
-        <DialogTitle className="flex flex-row content-center justify-center items-center text-lg gap-1 font-semibold">
+    <DialogContent className="flex max-h-[85dvh] flex-col overflow-hidden sm:max-w-xl">
+      <DialogHeader className="shrink-0">
+        <DialogTitle className="flex flex-wrap content-center justify-center items-center text-lg gap-1.5 font-semibold">
           {stickerSet.title}
-          { thumbnail &&
-            <Image
-              width={25}
-              height={25}
-              src={thumbnail}
-              unoptimized
-              alt={`${stickerSet.title} thumbnail`}
+          {thumbnail && (
+            <RenderThumbnail
+              thumbnailUrl={thumbnail}
+              stickerSetTitle={stickerSet.title}
+              className="size-6 shrink-0 rounded object-cover"
             />
-          }
+          )}
+          <StickerSetTypeBadge stickerType={stickerSet.sticker_type} />
         </DialogTitle>
       </DialogHeader>
-      <StickerSetSortable
-        stickerSet={stickerSet}
-        stickerItems={stickerItems}
-        setStickerItems={setStickerItems}
-      />
-      <DialogFooter className="flex flex-row justify-center items-center gap-2">
+      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-1">
+        <StickerSetSortable
+          stickerSet={stickerSet}
+          stickerItems={stickerItems}
+          setStickerItems={setStickerItems}
+        />
+      </div>
+      <DialogFooter className="shrink-0 flex flex-row flex-wrap justify-center items-center gap-2">
         <Popover>
           <PopoverTrigger className="flex flex-row gap-1 items-center underline decoration-dashed decoration-1">
             Reorder
@@ -933,6 +1174,16 @@ export const StickerSetDialog = ({
             Drag and drop the stickers to reorder them. The new order will be saved automatically.
           </PopoverContent>
         </Popover>
+        <Button asChild variant="outline">
+          <a
+            href={getTelegramShareSetUrl(stickerSet)}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <SendIcon aria-hidden="true" />
+            Send set
+          </a>
+        </Button>
         <Button asChild variant="outline">
           <Link href={`/sticker-sets/${stickerSet.name}`}>Edit</Link>
         </Button>

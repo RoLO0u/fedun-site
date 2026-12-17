@@ -7,11 +7,17 @@ import { CopyText } from "@/components/copyText";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Loader2 } from "lucide-react";
+import { Loader2, PlusIcon, SendIcon } from "lucide-react";
 import { SiTelegram } from "@icons-pack/react-simple-icons";
 import Link from "next/link";
 import { GoogleSignInButton } from "@/components/authButton";
-import { StickerSetDialog, RenderSticker } from "@/components/stickerSet";
+import {
+  StickerSetDialog,
+  RenderSticker,
+  RenderThumbnail,
+  StickerSetTypeBadge,
+  getTelegramShareSetUrl,
+} from "@/components/stickerSet";
 import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useStickerSetsLayout } from "@/components/stickerSetsLayout";
@@ -20,7 +26,13 @@ import { useIsMobile } from "@/hooks/use-mobile";
 const StickerSetsPage = () => {
   const [dialogOpen, setDialogOpen] = useState<string | null>(null);
   const isMobile = useIsMobile();
-  const { data, error: errorState, isLoading } = useStickerSetsLayout();
+  const {
+    data,
+    expectedPackCount,
+    error: errorState,
+    isLoading,
+    setIsCreateStickerSetDialogOpen,
+  } = useStickerSetsLayout();
   const stickerSets = data?.stickerSets ?? [];
   const firstStickers = data?.firstStickers ?? [];
   const thumbnails = data?.thumbnails ?? [];
@@ -94,22 +106,29 @@ const StickerSetsPage = () => {
       <div className="text-lg text-center">Move your stickers to change the order of them in the set<br/>The changed order is saved automatically</div>
       <div className="flex flex-wrap justify-center gap-4 mt-4">
         {isLoading ? (
-          Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-81.5 w-62.5" />
-          ))
+          expectedPackCount !== null && expectedPackCount > 0 ? (
+            Array.from({ length: expectedPackCount }).map((_, i) => (
+              <Skeleton key={i} className="h-81.5 w-62.5" />
+            ))
+          ) : (
+            <div className="flex items-center justify-center py-12">
+              <Loader2 className="size-6 animate-spin text-muted-foreground" aria-label="Loading sticker sets" />
+            </div>
+          )
         ) : stickerSets.length ? stickerSets.map((stickerSet, index) => (
           <Card key={stickerSet.name} className="gap-1">
-            <CardHeader className="flex flex-row content-center justify-center text-lg font-semibold">
-              {stickerSet.title}
-              { thumbnails[index] &&
-                <RenderSticker
-                  sticker={stickerSet.stickers[0]}
-                  index={1}
-                  stickerSetTitle={stickerSet.title}
-                  stickerUrl={thumbnails[index]}
-                  className="size-6 shrink-0 rounded object-cover"
-                />
-              }
+            <CardHeader className="flex flex-col items-center justify-center gap-1 text-lg font-semibold">
+              <div className="flex flex-row items-center justify-center gap-1.5">
+                {stickerSet.title}
+                { thumbnails[index] &&
+                  <RenderThumbnail
+                    thumbnailUrl={thumbnails[index]}
+                    stickerSetTitle={stickerSet.title}
+                    className="size-6 shrink-0 rounded object-cover"
+                  />
+                }
+              </div>
+              <StickerSetTypeBadge stickerType={stickerSet.sticker_type} />
             </CardHeader>
             <CardContent className="flex flex-col items-center justify-center gap-2">
               <RenderSticker
@@ -123,19 +142,36 @@ const StickerSetsPage = () => {
                 open={dialogOpen === stickerSet.name}
                 onOpenChange={(open) => setDialogOpen(open ? stickerSet.name : null)}
               >
-                {isMobile ? (
-                  <Button asChild variant="outline">
-                    <Link href={`/sticker-sets/${encodeURIComponent(stickerSet.name)}`}>
-                      Edit {stickerSet.stickers.length} Stickers
-                    </Link>
-                  </Button>
-                ) : (
-                  <DialogTrigger asChild>
-                    <Button variant="outline">
-                      Manage {stickerSet.stickers.length} Stickers
+                <div className="flex items-center gap-2">
+                  {isMobile ? (
+                    <Button asChild variant="outline">
+                      <Link href={`/sticker-sets/${encodeURIComponent(stickerSet.name)}`}>
+                        Edit {stickerSet.stickers.length} Stickers
+                      </Link>
                     </Button>
-                  </DialogTrigger>
-                )}
+                  ) : (
+                    <DialogTrigger asChild>
+                      <Button variant="outline">
+                        Preview {stickerSet.stickers.length} Stickers
+                      </Button>
+                    </DialogTrigger>
+                  )}
+                  <Button
+                    asChild
+                    variant="outline"
+                    size="icon"
+                    title={`Send ${stickerSet.title} in Telegram`}
+                  >
+                    <a
+                      href={getTelegramShareSetUrl(stickerSet)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Send ${stickerSet.title} in Telegram`}
+                    >
+                      <SendIcon aria-hidden="true" />
+                    </a>
+                  </Button>
+                </div>
                 <StickerSetDialog
                   stickerSet={stickerSet}
                   thumbnail={thumbnails[index]}
@@ -156,6 +192,16 @@ const StickerSetsPage = () => {
           </div>
         )}
       </div>
+      {!isLoading && (
+        <Button
+          type="button"
+          className="mt-6"
+          onClick={() => setIsCreateStickerSetDialogOpen(true)}
+        >
+          <PlusIcon aria-hidden="true" />
+          Create sticker set
+        </Button>
+      )}
     </div>
   );
 }

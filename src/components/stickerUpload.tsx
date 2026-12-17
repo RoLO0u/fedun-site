@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { type Accept, type FileRejection, useDropzone } from "react-dropzone";
 import { CheckCircle2Icon, LoaderCircleIcon, UploadIcon } from "lucide-react";
 import { toast } from "sonner";
@@ -56,10 +56,12 @@ const optimizeStickerImage = async (
     if (isCustomEmoji) {
       canvas.width = 100;
       canvas.height = 100;
+    } else if (bitmap.width >= bitmap.height) {
+      canvas.width = 512;
+      canvas.height = Math.max(1, Math.round((bitmap.height * 512) / bitmap.width));
     } else {
-      const scale = 512 / Math.max(bitmap.width, bitmap.height);
-      canvas.width = Math.round(bitmap.width * scale);
-      canvas.height = Math.round(bitmap.height * scale);
+      canvas.width = Math.max(1, Math.round((bitmap.width * 512) / bitmap.height));
+      canvas.height = 512;
     }
 
     const context = canvas.getContext("2d", { alpha: true });
@@ -137,6 +139,7 @@ export const StickerUpload = ({
   stickerType,
   file,
   onFileChange,
+  onOriginalFileNameChange,
   allowedExtensions = ["png", "jpg", "jpeg", "webp", "tgs", "webm"],
   maxStaticFileSize = STATIC_STICKER_LIMIT,
   maxNonImageFileSize,
@@ -147,6 +150,7 @@ export const StickerUpload = ({
   stickerType: string;
   file: File | null;
   onFileChange: (file: File | null) => void;
+  onOriginalFileNameChange?: (name: string | null) => void;
   allowedExtensions?: string[];
   maxStaticFileSize?: number;
   maxNonImageFileSize?: number;
@@ -156,6 +160,14 @@ export const StickerUpload = ({
 }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [originalSize, setOriginalSize] = useState<number | null>(null);
+  const [originalFileName, setOriginalFileName] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!file) {
+      setOriginalSize(null);
+      setOriginalFileName(null);
+    }
+  }, [file]);
 
   const accept: Accept = {};
   const mimeTypesByExtension: Record<string, string[]> = {
@@ -163,8 +175,8 @@ export const StickerUpload = ({
     jpg: ["image/jpeg"],
     jpeg: ["image/jpeg"],
     webp: ["image/webp"],
-    tgs: ["application/gzip", "application/x-gzip", "application/x-tgsticker", "application/octet-stream"],
-    webm: ["video/webm", "application/octet-stream"],
+    tgs: ["application/x-tgsticker"],
+    webm: ["video/webm"],
   };
   for (const extension of allowedExtensions) {
     for (const mimeType of mimeTypesByExtension[extension] ?? []) {
@@ -183,7 +195,9 @@ export const StickerUpload = ({
       if (!selectedFile) return;
 
       onFileChange(null);
+      onOriginalFileNameChange?.(null);
       setOriginalSize(null);
+      setOriginalFileName(null);
       const extension = selectedFile.name.toLowerCase().split(".").pop();
       if (!extension || !allowedExtensions.includes(extension)) {
         toast.error(
@@ -203,7 +217,9 @@ export const StickerUpload = ({
                 maxStaticFileSize,
               );
           onFileChange(optimizedFile);
+          onOriginalFileNameChange?.(selectedFile.name);
           setOriginalSize(selectedFile.size);
+          setOriginalFileName(selectedFile.name);
         } catch (error) {
           toast.error(error instanceof Error ? error.message : "Could not prepare this image.");
         } finally {
@@ -220,6 +236,8 @@ export const StickerUpload = ({
       }
 
       onFileChange(selectedFile);
+      onOriginalFileNameChange?.(selectedFile.name);
+      setOriginalFileName(selectedFile.name);
     },
     [
       allowedExtensions,
@@ -227,6 +245,7 @@ export const StickerUpload = ({
       maxNonImageFileSize,
       maxStaticFileSize,
       onFileChange,
+      onOriginalFileNameChange,
       stickerType,
       transformImage,
     ],
@@ -265,7 +284,7 @@ export const StickerUpload = ({
       ) : file ? (
         <span className="break-all">
           <span className="font-medium text-foreground">File selected</span>
-          <span className="mt-1 block">{file.name} · {formatFileSize(file.size)}</span>
+          <span className="mt-1 block">{originalFileName ?? file.name} · {formatFileSize(file.size)}</span>
           {originalSize !== null && (
             <span className="mt-1 block text-xs text-muted-foreground">
               Prepared automatically: {formatFileSize(originalSize)} → {formatFileSize(file.size)}

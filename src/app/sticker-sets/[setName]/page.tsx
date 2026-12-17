@@ -3,25 +3,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import type { Sticker, StickerSet } from "@/types/telegram";
-import { RenderSticker, StickerSetSortable } from "@/components/stickerSet";
+import {
+  RenderSticker,
+  RenderThumbnail,
+  StickerSetSortable,
+  StickerSetTypeBadge,
+  getTelegramShareSetUrl,
+  getTelegramStickerSetUrl,
+} from "@/components/stickerSet";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { StickerEmojiInput, parseStickerEmojiList } from "@/components/stickerEmojiInput";
 import {
   StickerUpload,
   createStickerThumbnailFile,
 } from "@/components/stickerUpload";
-import { convertImageToTgs } from "@/lib/imageToTgs";
-import {
-  convertImageToWebm,
-  convertStickerVideoToWebm,
-} from "@/lib/imageToWebm";
+import { convertStickerVideoToWebm } from "@/lib/imageToWebm";
 import { toast } from "sonner";
 import {
+  ExternalLinkIcon,
   ImagePlusIcon,
   Loader2Icon,
+  MoreHorizontalIcon,
   MouseRightIcon,
   MoveIcon,
+  SendIcon,
   SmartphoneIcon,
+  Trash2Icon,
 } from "lucide-react";
 import {
   Dialog,
@@ -30,7 +38,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useStickerSetsLayout } from "@/components/stickerSetsLayout";
+
+const ALLOWED_THUMBNAIL_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "tgs", "webm"];
 
 const validateStickerFile = async (file: File, stickerType: string) => {
   const extension = file.name.toLowerCase().split(".").pop();
@@ -181,9 +198,12 @@ const StickerSetPage = () => {
     isAddStickerDialogOpen,
     setIsAddStickerDialogOpen,
     refreshStickerSets,
+    requestDeleteStickerSet,
   } = useStickerSetsLayout();
   const [isThumbnailDialogOpen, setIsThumbnailDialogOpen] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
   const [thumbnailFile, setThumbnailFile] = useState<File | null>(null);
+  const [thumbnailDisplayName, setThumbnailDisplayName] = useState<string | null>(null);
   const [isSavingThumbnail, setIsSavingThumbnail] = useState(false);
   const [thumbnailPreparationStatus, setThumbnailPreparationStatus] = useState<
     "preparing" | "server" | "uploading" | null
@@ -334,9 +354,42 @@ const StickerSetPage = () => {
   }
 
   if (!stickerSet) {
+    const cachedIndex =
+      stickerSetsData?.stickerSets.findIndex(
+        (set) => set.name === setName || encodeURIComponent(set.name) === setName,
+      ) ?? -1;
+    const cachedSet = cachedIndex >= 0 ? stickerSetsData?.stickerSets[cachedIndex] : null;
+    const cachedThumbnail = cachedIndex >= 0 ? stickerSetsData?.thumbnails[cachedIndex] : null;
+
+    if (cachedSet) {
+      return (
+        <div className="flex grow flex-col items-center gap-4 py-8">
+          <div className="flex w-full flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              {cachedThumbnail && (
+                <RenderThumbnail
+                  thumbnailUrl={cachedThumbnail}
+                  stickerSetTitle={cachedSet.title}
+                  className="size-10 rounded-md object-cover"
+                />
+              )}
+              <h1 className="truncate text-2xl font-bold">{cachedSet.title}</h1>
+              <StickerSetTypeBadge stickerType={cachedSet.sticker_type} />
+            </div>
+          </div>
+          <div className="-mx-4 flex flex-wrap items-start justify-center gap-2 px-4">
+            {cachedSet.stickers.map((sticker) => (
+              <Skeleton key={sticker.file_id} className="h-[114px] w-32 rounded-md" />
+            ))}
+          </div>
+        </div>
+      );
+    }
+
     return (
-      <div className="flex grow flex-col items-center justify-center py-10">
+      <div className="flex grow flex-col items-center justify-center gap-3 py-10">
         <h1 className="text-2xl font-bold">Loading sticker set…</h1>
+        <Loader2Icon className="size-6 animate-spin text-muted-foreground" aria-hidden="true" />
       </div>
     );
   }
@@ -351,18 +404,6 @@ const StickerSetPage = () => {
     thumbnailIndex >= 0
       ? stickerSetsData?.stickerSets[thumbnailIndex]?.title ?? stickerSet.title
       : stickerSet.title;
-  const firstSticker = stickerSet.stickers[0];
-  const thumbnailFormat = firstSticker?.is_video
-    ? "video"
-    : firstSticker?.is_animated
-      ? "animated"
-      : "static";
-  const allowedThumbnailExtensions =
-    thumbnailFormat === "static"
-      ? ["png", "jpg", "jpeg", "webp"]
-      : thumbnailFormat === "animated"
-      ? ["tgs", "png", "jpg", "jpeg", "webp"]
-      : ["webm", "png", "jpg", "jpeg", "webp"];
 
   const saveThumbnail = async (thumbnail: File | { stickerId: string }) => {
     const formData = new FormData();
@@ -391,6 +432,7 @@ const StickerSetPage = () => {
 
     toast.success("Sticker set thumbnail updated.");
     setThumbnailFile(null);
+    setThumbnailDisplayName(null);
     setIsThumbnailDialogOpen(false);
     await loadStickerSet();
     try {
@@ -416,40 +458,46 @@ const StickerSetPage = () => {
   const handleUseExistingSticker = async (url: string, sticker: Sticker) => {
     setIsSavingThumbnail(true);
     try {
-      if (thumbnailFormat !== "static") {
-        const canUseStickerDirectly =
+      if (sticker.is_video) {
+        const canUseVideoDirectly =
           sticker.width === 100 &&
           sticker.height === 100 &&
           sticker.file_size !== undefined &&
           sticker.file_size <= 32 * 1024;
-        if (!canUseStickerDirectly) {
-          setThumbnailPreparationStatus("preparing");
-          if (thumbnailFormat === "video" && sticker.is_video) {
-            const file = await convertStickerVideoToWebm(url, (status) => {
-              setThumbnailPreparationStatus(status);
-            });
-            setThumbnailPreparationStatus("uploading");
-            await saveThumbnail(file);
-            return;
-          }
-
-          const source = thumbnailSources.current.get(sticker.file_id);
-          if (!source) {
-            throw new Error("Wait for the sticker preview to load, then try again.");
-          }
-          const size = 100;
-          const frame = await createStickerFrameFile(source, size);
-          const file =
-            thumbnailFormat === "animated"
-              ? await convertImageToTgs(frame, size)
-              : await convertImageToWebm(frame, size, (status) => {
-                  setThumbnailPreparationStatus(status);
-                });
-          setThumbnailPreparationStatus("uploading");
-          await saveThumbnail(file);
+        if (canUseVideoDirectly) {
+          await saveThumbnail({ stickerId: sticker.file_id });
           return;
         }
-        await saveThumbnail({ stickerId: sticker.file_id });
+        setThumbnailPreparationStatus("preparing");
+        const file = await convertStickerVideoToWebm(url, (status) => {
+          setThumbnailPreparationStatus(status);
+        });
+        setThumbnailPreparationStatus("uploading");
+        await saveThumbnail(file);
+        return;
+      }
+
+      if (sticker.is_animated) {
+        const canUseAnimatedDirectly =
+          sticker.file_size !== undefined && sticker.file_size <= 32 * 1024;
+        if (canUseAnimatedDirectly) {
+          try {
+            await saveThumbnail({ stickerId: sticker.file_id });
+            return;
+          } catch {
+            // Fall back to a static 100×100 frame if Telegram rejects reusing the TGS file directly.
+          }
+        }
+
+        setThumbnailPreparationStatus("preparing");
+        const source = thumbnailSources.current.get(sticker.file_id);
+        if (!source) {
+          throw new Error("Wait for the sticker preview to load, then try again.");
+        }
+        const frame = await createStickerFrameFile(source, 100);
+        const file = await createStickerThumbnailFile(frame);
+        setThumbnailPreparationStatus("uploading");
+        await saveThumbnail(file);
         return;
       }
 
@@ -470,28 +518,103 @@ const StickerSetPage = () => {
     }
   };
 
+  const handleSendSticker = async (sticker: Sticker) => {
+    const sent = await postJsonAction(
+      "/api/sticker-set/send-sticker",
+      { setName, stickerId: sticker.file_id },
+      undefined,
+      false,
+    );
+    if (sent) {
+      toast.success("Sticker sent to your Telegram chat.", {
+        action: {
+          label: "Open Telegram",
+          onClick: () => {
+            window.open("https://t.me/paces_bot", "_blank", "noopener,noreferrer");
+          },
+        },
+      });
+    }
+    return sent;
+  };
+
   return (
     <div className="flex grow flex-col items-center gap-4 py-8">
-      <div className="flex flex-wrap items-center justify-center gap-3">
-        {thumbnail && firstSticker && (
-          <RenderSticker
-            sticker={firstSticker}
-            index={1}
-            stickerSetTitle={displayTitle}
-            stickerUrl={thumbnail}
-            className="size-10 rounded-md object-cover"
-          />
-        )}
-        <h1 className="text-2xl font-bold">{displayTitle}</h1>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setIsThumbnailDialogOpen(true)}
-        >
-          <ImagePlusIcon aria-hidden="true" />
-          {thumbnail ? "Change thumbnail" : "Add thumbnail"}
-        </Button>
+      <div className="flex w-full flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {thumbnail && (
+            <RenderThumbnail
+              thumbnailUrl={thumbnail}
+              stickerSetTitle={displayTitle}
+              className="size-10 shrink-0 rounded-md object-cover"
+            />
+          )}
+          <h1 className="truncate text-2xl font-bold">{displayTitle}</h1>
+          <StickerSetTypeBadge stickerType={stickerSet.sticker_type} />
+        </div>
+        <div className="flex items-center gap-2">
+          <Button asChild variant="outline" size="sm">
+            <a
+              href={getTelegramShareSetUrl({
+                name: stickerSet.name,
+                title: displayTitle,
+                sticker_type: stickerSet.sticker_type,
+              })}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <SendIcon aria-hidden="true" />
+              Send set
+            </a>
+          </Button>
+          {!selectionMode && stickerItems.length > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setSelectionMode(true)}
+            >
+              Select multiple
+            </Button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                aria-label="Sticker set actions"
+                title="Sticker set actions"
+              >
+                <MoreHorizontalIcon aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem asChild>
+                <a
+                  href={getTelegramStickerSetUrl(stickerSet)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <ExternalLinkIcon />
+                  Open in Telegram
+                </a>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setIsThumbnailDialogOpen(true)}>
+                <ImagePlusIcon />
+                {thumbnail ? "Change thumbnail" : "Add thumbnail"}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => requestDeleteStickerSet(stickerSet)}
+              >
+                <Trash2Icon />
+                Delete sticker set
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
 
       <Dialog
@@ -500,6 +623,7 @@ const StickerSetPage = () => {
           setIsThumbnailDialogOpen(open);
           if (!open) {
             setThumbnailFile(null);
+            setThumbnailDisplayName(null);
             thumbnailSources.current.clear();
           }
         }}
@@ -516,35 +640,18 @@ const StickerSetPage = () => {
               stickerType="custom_emoji"
               file={thumbnailFile}
               onFileChange={setThumbnailFile}
-              allowedExtensions={allowedThumbnailExtensions}
+              onOriginalFileNameChange={setThumbnailDisplayName}
+              allowedExtensions={ALLOWED_THUMBNAIL_EXTENSIONS}
               maxStaticFileSize={128 * 1024}
               maxNonImageFileSize={32 * 1024}
               fileLabel="thumbnail"
-              transformImage={
-                thumbnailFormat === "animated"
-                  ? (file) => convertImageToTgs(file, 100)
-                  : thumbnailFormat === "video"
-                    ? (file) => convertImageToWebm(file, 100)
-                    : undefined
-              }
-              processingLabel={
-                thumbnailFormat === "animated"
-                  ? "Tracing image and creating a TGS thumbnail…"
-                  : thumbnailFormat === "video"
-                    ? "Encoding image as a WEBM thumbnail…"
-                    : undefined
-              }
             />
             <p className="text-xs text-muted-foreground">
-              {thumbnailFormat === "static"
-                ? "Static images are resized to 100×100 WEBP and compressed to Telegram's 128 KB limit."
-                : thumbnailFormat === "animated"
-                  ? "PNG, JPG, and WEBP are traced into a still 100×100 TGS thumbnail (some detail may be simplified). TGS files must be at most 32 KB."
-                  : "PNG, JPG, and WEBP are encoded as a 1-second 100×100 VP9 WEBM thumbnail. WEBM files must be at most 32 KB and match this pack's format."}
+              PNG, JPG, and WEBP images are resized to 100×100 automatically (up to 128 KB). TGS and WEBM thumbnails must be at most 32 KB.
             </p>
             {thumbnailFile && (
               <div className="flex items-center justify-between gap-3 text-sm">
-                <span className="truncate">{thumbnailFile.name}</span>
+                <span className="truncate">{thumbnailDisplayName ?? thumbnailFile.name}</span>
                 <Button
                   type="button"
                   disabled={isSavingThumbnail}
@@ -571,12 +678,14 @@ const StickerSetPage = () => {
             {stickerItems.length ? (
               <div className="grid max-h-52 grid-cols-4 gap-2 overflow-y-auto sm:grid-cols-6">
                 {stickerItems.map(({ sticker, url }, index) => {
-                  const needsConversion =
-                    thumbnailFormat !== "static" &&
-                    (sticker.width !== 100 ||
+                  const needsConversion = sticker.is_video
+                    ? sticker.width !== 100 ||
                       sticker.height !== 100 ||
                       sticker.file_size === undefined ||
-                      sticker.file_size > 32 * 1024);
+                      sticker.file_size > 32 * 1024
+                    : sticker.is_animated
+                      ? sticker.file_size === undefined || sticker.file_size > 32 * 1024
+                      : false;
                   return (
                     <Button
                       key={sticker.file_id}
@@ -623,11 +732,6 @@ const StickerSetPage = () => {
             ) : (
               <p className="text-xs text-muted-foreground">
                 {stickerSet.stickers.length ? "Loading stickers…" : "This pack has no stickers."}
-              </p>
-            )}
-            {thumbnailFormat !== "static" && (
-              <p className="text-xs text-muted-foreground">
-                Telegram requires animated and video thumbnails to be 100×100 pixels and at most 32 KB. Existing stickers are resized as needed.
               </p>
             )}
           </div>
@@ -678,6 +782,8 @@ const StickerSetPage = () => {
         stickerSet={stickerSet}
         stickerItems={stickerItems}
         setStickerItems={setStickerItems}
+        selectionMode={selectionMode}
+        onSelectionModeChange={setSelectionMode}
         onDeleteSticker={(sticker) =>
           postJsonAction("/api/sticker-set/delete-sticker", {
             setName,
@@ -685,6 +791,7 @@ const StickerSetPage = () => {
           }, "Sticker deleted.")
         }
         onDeleteStickers={handleDeleteStickers}
+        onSendSticker={handleSendSticker}
         onSetStickerEmojiList={(sticker, emojiList) =>
           postJsonAction("/api/sticker-set/set-sticker-emoji", {
             setName,

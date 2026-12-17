@@ -1,12 +1,12 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import Image from "next/image";
-import { LayersIcon, LayoutGridIcon, PencilIcon, PlusIcon } from "lucide-react";
-import type { Sticker, StickerSet } from "@/types/telegram";
-import { RenderSticker } from "@/components/stickerSet";
+import { LayersIcon, LayoutGridIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
+import type { StickerSet } from "@/types/telegram";
+import { RenderThumbnail, StickerSetTypeBadge } from "@/components/stickerSet";
+import { CreateStickerSetDialog } from "@/components/createStickerSetDialog";
 import { authClient } from "@/lib/auth-client";
 import { UnlinkTelegramButton } from "@/components/unlinkTelegramButton";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -20,6 +20,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
 import {
   Sidebar,
@@ -47,6 +56,7 @@ type StickerSetsData = {
 
 type StickerSetsLayoutContextValue = {
   data: StickerSetsData | null;
+  expectedPackCount: number | null;
   isLoading: boolean;
   error: string | null;
   isLinked: boolean;
@@ -54,7 +64,12 @@ type StickerSetsLayoutContextValue = {
   refreshStickerSets: () => Promise<void>;
   isAddStickerDialogOpen: boolean;
   setIsAddStickerDialogOpen: (open: boolean) => void;
+  isCreateStickerSetDialogOpen: boolean;
+  setIsCreateStickerSetDialogOpen: (open: boolean) => void;
+  requestDeleteStickerSet: (stickerSet: StickerSet) => void;
 };
+
+const PACK_COUNT_STORAGE_KEY = "sticker-sets:pack-count";
 
 const StickerSetsLayoutContext = createContext<StickerSetsLayoutContextValue | null>(null);
 
@@ -62,14 +77,14 @@ const StickerSetsSidebarLink = ({
   href,
   isActive,
   thumbnail,
-  thumbnailSticker,
+  stickerType,
   icon,
   children,
 }: {
   href: string;
   isActive: boolean;
   thumbnail?: string | null;
-  thumbnailSticker?: Sticker;
+  stickerType?: string;
   icon?: React.ReactNode;
   children: string;
 }) => {
@@ -77,26 +92,39 @@ const StickerSetsSidebarLink = ({
   return (
     <SidebarMenuButton asChild isActive={isActive} tooltip={children}>
       <Link href={href} onClick={() => isMobile && setOpenMobile(false)}>
-        {thumbnail && thumbnailSticker ? (
-          <RenderSticker
-            sticker={thumbnailSticker}
-            index={1}
+        {thumbnail ? (
+          <RenderThumbnail
+            thumbnailUrl={thumbnail}
             stickerSetTitle={children}
-            stickerUrl={thumbnail}
-            className="size-4 shrink-0 rounded object-cover"
-          />
-        ) : thumbnail ? (
-          <Image
-            src={thumbnail}
-            alt=""
-            width={16}
-            height={16}
-            unoptimized
             className="size-4 shrink-0 rounded object-cover"
           />
         ) : icon ?? <LayersIcon aria-hidden="true" />}
-        <span className="truncate group-data-[collapsible=icon]:hidden">{children}</span>
+        <span className="min-w-0 flex-1 truncate group-data-[collapsible=icon]:hidden">{children}</span>
+        {stickerType && (
+          <StickerSetTypeBadge
+            stickerType={stickerType}
+            compact
+            className="group-data-[collapsible=icon]:hidden"
+          />
+        )}
       </Link>
+    </SidebarMenuButton>
+  );
+};
+
+const CreateStickerSetSidebarButton = ({ onClick }: { onClick: () => void }) => {
+  const { isMobile, setOpenMobile } = useSidebar();
+  return (
+    <SidebarMenuButton
+      type="button"
+      tooltip="Create sticker set"
+      onClick={() => {
+        if (isMobile) setOpenMobile(false);
+        onClick();
+      }}
+    >
+      <PlusIcon aria-hidden="true" />
+      <span className="truncate group-data-[collapsible=icon]:hidden">Create sticker set</span>
     </SidebarMenuButton>
   );
 };
@@ -143,18 +171,50 @@ export const useStickerSetsLayout = () => {
 
 export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) => {
   const pathname = usePathname();
+  const router = useRouter();
   const { data: session, isPending: isSessionPending } = authClient.useSession();
   const [data, setData] = useState<StickerSetsData | null>(null);
+  const [expectedPackCount, setExpectedPackCount] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isAddStickerDialogOpen, setIsAddStickerDialogOpen] = useState(false);
+  const [isCreateStickerSetDialogOpen, setIsCreateStickerSetDialogOpen] = useState(false);
   const [renamingStickerSet, setRenamingStickerSet] = useState<StickerSet | null>(null);
   const [stickerSetTitle, setStickerSetTitle] = useState("");
   const [isRenamingStickerSet, setIsRenamingStickerSet] = useState(false);
+  const [deletingStickerSet, setDeletingStickerSet] = useState<StickerSet | null>(null);
+  const [isDeletingStickerSet, setIsDeletingStickerSet] = useState(false);
   const telegramAccount = session?.user?.telegram;
   const isAnonymous = session?.user?.isAnonymous;
   const isLinked = Boolean(telegramAccount) && !isAnonymous;
   const showSidebar = isLinked || isSessionPending;
+
+  const updateExpectedPackCount = useCallback((count: number | null) => {
+    setExpectedPackCount(count);
+    try {
+      if (count === null) {
+        window.localStorage.removeItem(PACK_COUNT_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(PACK_COUNT_STORAGE_KEY, String(count));
+      }
+    } catch {
+      // Ignore storage errors in restricted browsing contexts.
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem(PACK_COUNT_STORAGE_KEY);
+      if (stored !== null) {
+        const parsed = Number.parseInt(stored, 10);
+        if (Number.isInteger(parsed) && parsed >= 0) {
+          setExpectedPackCount(parsed);
+        }
+      }
+    } catch {
+      // Ignore storage errors in restricted browsing contexts.
+    }
+  }, []);
 
   const refreshStickerSets = useCallback(async () => {
     if (!isLinked) return;
@@ -162,8 +222,10 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
     if (!response.ok) {
       throw new Error(`Error refreshing sticker sets: ${response.statusText}`);
     }
-    setData(await response.json());
-  }, [isLinked]);
+    const result: StickerSetsData = await response.json();
+    setData(result);
+    updateExpectedPackCount(result.stickerSets.length);
+  }, [isLinked, updateExpectedPackCount]);
 
   const handleRenameStickerSet = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -207,16 +269,85 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
     }
   };
 
+  const handleDeleteStickerSet = async () => {
+    if (!deletingStickerSet) return;
+
+    const deletedSet = deletingStickerSet;
+    const isViewingDeletedSet =
+      pathname === `/sticker-sets/${encodeURIComponent(deletedSet.name)}`;
+
+    setIsDeletingStickerSet(true);
+    try {
+      const response = await fetch("/api/sticker-set/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ setName: deletedSet.name }),
+      });
+      const result: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        const message =
+          result &&
+          typeof result === "object" &&
+          "error" in result &&
+          typeof result.error === "string"
+            ? result.error
+            : `Could not delete sticker set (${response.status}).`;
+        throw new Error(message);
+      }
+
+      toast.success("Sticker set deleted.");
+      setDeletingStickerSet(null);
+      if (isViewingDeletedSet) {
+        router.push("/sticker-sets");
+      }
+      try {
+        await refreshStickerSets();
+      } catch (refreshError) {
+        console.error("Could not refresh sticker sets after deleting:", refreshError);
+        toast.error("Sticker set deleted, but the sidebar could not refresh. Reload the page.");
+      }
+    } catch (deleteError) {
+      toast.error(deleteError instanceof Error ? deleteError.message : "Could not delete sticker set.");
+    } finally {
+      setIsDeletingStickerSet(false);
+    }
+  };
+
   useEffect(() => {
     if (isSessionPending) return;
     if (!isLinked) {
       setData(null);
       setError(null);
       setIsLoading(false);
+      updateExpectedPackCount(null);
       return;
     }
 
     let cancelled = false;
+    let allLoaded = false;
+
+    const fetchPackCount = async () => {
+      try {
+        const response = await fetch("/api/sticker-set/get-count");
+        if (!response.ok) return;
+        const result: unknown = await response.json();
+        if (
+          !cancelled &&
+          !allLoaded &&
+          result &&
+          typeof result === "object" &&
+          "count" in result &&
+          typeof result.count === "number" &&
+          Number.isInteger(result.count) &&
+          result.count >= 0
+        ) {
+          updateExpectedPackCount(result.count);
+        }
+      } catch {
+        // Non-critical; full fetch below will populate counts.
+      }
+    };
+
     const fetchStickerSets = async () => {
       setIsLoading(true);
       setError(null);
@@ -225,9 +356,11 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
         if (!response.ok) {
           throw new Error(`Error fetching sticker sets: ${response.statusText}`);
         }
-        const result = await response.json();
+        const result: StickerSetsData = await response.json();
         if (!cancelled) {
+          allLoaded = true;
           setData(result);
+          updateExpectedPackCount(result.stickerSets.length);
         }
       } catch (fetchError) {
         if (!cancelled) {
@@ -240,11 +373,12 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
       }
     };
 
+    void fetchPackCount();
     void fetchStickerSets();
     return () => {
       cancelled = true;
     };
-  }, [isLinked, isSessionPending, telegramAccount, isAnonymous]);
+  }, [isLinked, isSessionPending, telegramAccount, isAnonymous, updateExpectedPackCount]);
 
   const setPath = pathname.split("/")[2];
   const currentSet = data?.stickerSets.find(
@@ -252,6 +386,7 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
   );
   const contextValue = {
     data,
+    expectedPackCount,
     isLoading: isSessionPending || isLoading,
     error,
     isLinked,
@@ -259,6 +394,9 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
     refreshStickerSets,
     isAddStickerDialogOpen,
     setIsAddStickerDialogOpen,
+    isCreateStickerSetDialogOpen,
+    setIsCreateStickerSetDialogOpen,
+    requestDeleteStickerSet: setDeletingStickerSet,
   };
 
   return (
@@ -286,14 +424,22 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
                 <SidebarGroup>
                   <SidebarGroupLabel>Your packs</SidebarGroupLabel>
                   <SidebarMenu>
-                    {[0, 1, 2].map((item) => (
-                      <SidebarMenuItem key={item}>
+                    {expectedPackCount !== null && expectedPackCount > 0 ? (
+                      Array.from({ length: expectedPackCount }).map((_, item) => (
+                        <SidebarMenuItem key={item}>
+                          <SidebarMenuButton disabled>
+                            <Skeleton className="size-4 rounded-full" />
+                            <Skeleton className="h-4 w-24" />
+                          </SidebarMenuButton>
+                        </SidebarMenuItem>
+                      ))
+                    ) : (
+                      <SidebarMenuItem>
                         <SidebarMenuButton disabled>
-                          <Skeleton className="size-4 rounded-full" />
-                          <Skeleton className="h-4 w-24" />
+                          <span>Loading packs…</span>
                         </SidebarMenuButton>
                       </SidebarMenuItem>
-                    ))}
+                    )}
                   </SidebarMenu>
                 </SidebarGroup>
               ) : (
@@ -308,6 +454,11 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
                         >
                           All packs
                         </StickerSetsSidebarLink>
+                      </SidebarMenuItem>
+                      <SidebarMenuItem>
+                        <CreateStickerSetSidebarButton
+                          onClick={() => setIsCreateStickerSetDialogOpen(true)}
+                        />
                       </SidebarMenuItem>
                     </SidebarMenu>
                   </SidebarGroup>
@@ -324,7 +475,7 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
                                   href={href}
                                   isActive={pathname === href}
                                   thumbnail={data.thumbnails[index]}
-                                  thumbnailSticker={stickerSet.stickers[0]}
+                                  stickerType={stickerSet.sticker_type}
                                 >
                                   {stickerSet.title}
                                 </StickerSetsSidebarLink>
@@ -342,6 +493,17 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
                                 }}
                               >
                                 <PencilIcon aria-hidden="true" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                className="shrink-0 text-muted-foreground hover:text-destructive group-data-[collapsible=icon]:hidden"
+                                aria-label={`Delete ${stickerSet.title}`}
+                                title={`Delete ${stickerSet.title}`}
+                                onClick={() => setDeletingStickerSet(stickerSet)}
+                              >
+                                <Trash2Icon aria-hidden="true" />
                               </Button>
                             </div>
                             {currentSet?.name === stickerSet.name && (
@@ -366,12 +528,23 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
                           </SidebarMenuItem>
                         );
                       })}
-                      {isLoading && (
-                        <SidebarMenuItem>
-                          <SidebarMenuButton disabled>
-                            <span>Loading packs…</span>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
+                      {isLoading && !data && (
+                        expectedPackCount !== null && expectedPackCount > 0 ? (
+                          Array.from({ length: expectedPackCount }).map((_, item) => (
+                            <SidebarMenuItem key={item}>
+                              <SidebarMenuButton disabled>
+                                <Skeleton className="size-4 rounded-full" />
+                                <Skeleton className="h-4 w-24" />
+                              </SidebarMenuButton>
+                            </SidebarMenuItem>
+                          ))
+                        ) : (
+                          <SidebarMenuItem>
+                            <SidebarMenuButton disabled>
+                              <span>Loading packs…</span>
+                            </SidebarMenuButton>
+                          </SidebarMenuItem>
+                        )
                       )}
                       {!isLoading && !error && !data?.stickerSets.length && (
                         <SidebarMenuItem>
@@ -439,6 +612,39 @@ export const StickerSetsLayout = ({ children }: { children: React.ReactNode }) =
           </form>
         </DialogContent>
       </Dialog>
+      <AlertDialog
+        open={Boolean(deletingStickerSet)}
+        onOpenChange={(open) => {
+          if (!open && !isDeletingStickerSet) {
+            setDeletingStickerSet(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete sticker set?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently deletes “{deletingStickerSet?.title}” and all of its stickers from Telegram. This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={isDeletingStickerSet}>Cancel</AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={isDeletingStickerSet}
+              onClick={() => void handleDeleteStickerSet()}
+            >
+              {isDeletingStickerSet ? "Deleting…" : "Delete sticker set"}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <CreateStickerSetDialog
+        open={isCreateStickerSetDialogOpen}
+        onOpenChange={setIsCreateStickerSetDialogOpen}
+        onCreated={refreshStickerSets}
+      />
     </StickerSetsLayoutContext.Provider>
   );
 };
