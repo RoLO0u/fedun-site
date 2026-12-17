@@ -7,6 +7,7 @@ import { user as webUser } from "@/db/schema";
 import { StickerSet } from "@/types/telegram";
 import { StickerSetActionError } from "@/lib/stickerSetActionError";
 import { NextResponse } from "next/server";
+import { randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
@@ -458,6 +459,18 @@ const getBotWatermark = async () => {
   return cachedBotWatermark;
 };
 
+const MAX_PACK_BASE_NAME_LENGTH = 10;
+const SHORT_NAME_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+const generateRandomPackShortName = (length: number) => {
+  const bytes = randomBytes(length);
+  let result = "";
+  for (let index = 0; index < length; index += 1) {
+    result += SHORT_NAME_ALPHABET[bytes[index] % SHORT_NAME_ALPHABET.length];
+  }
+  return result;
+};
+
 export const createStickerSet = async (
   userEmail: string,
   title: string,
@@ -493,12 +506,26 @@ export const createStickerSet = async (
   }
 
   const watermark = await getBotWatermark();
+  const maxBaseLength = Math.min(MAX_PACK_BASE_NAME_LENGTH, 64 - watermark.length);
+  const existingPacks = (owner.packs ?? []).filter(
+    (packName): packName is string => typeof packName === "string" && packName.length > 0,
+  );
+
   let baseName = shortName.trim();
   if (baseName.toLowerCase().endsWith(watermark.toLowerCase())) {
     baseName = baseName.slice(0, -watermark.length);
   }
 
-  const maxBaseLength = 64 - watermark.length;
+  if (!baseName) {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const candidate = generateRandomPackShortName(maxBaseLength);
+      if (!existingPacks.some((packName) => packName.toLowerCase() === candidate.toLowerCase())) {
+        baseName = candidate;
+        break;
+      }
+    }
+  }
+
   if (
     !baseName ||
     baseName.length > maxBaseLength ||
@@ -515,9 +542,6 @@ export const createStickerSet = async (
   const fullName = `${baseName}${watermark}`;
   const storedPackName = SET_WATERMARK ? baseName : fullName;
 
-  const existingPacks = (owner.packs ?? []).filter(
-    (packName): packName is string => typeof packName === "string" && packName.length > 0,
-  );
   if (
     existingPacks.some(
       (packName) =>
@@ -596,10 +620,19 @@ export const createStickerSet = async (
     throw new StickerSetActionError("Telegram did not confirm sticker set creation.", 502);
   }
 
-  await telegram_db
-    .update(users)
-    .set({ packs: [...existingPacks, storedPackName] })
-    .where(eq(users.email, userEmail));
+  try {
+    await telegram_db
+      .update(users)
+      .set({ packs: [...existingPacks, storedPackName] })
+      .where(eq(users.email, userEmail));
+  } catch (dbError) {
+    console.error("Failed to save created sticker set to database:", dbError);
+    await callTelegram("deleteStickerSet", { name: fullName }).catch(() => undefined);
+    throw new StickerSetActionError(
+      "Could not save the new sticker set to your account. Please try again.",
+      500,
+    );
+  }
 
   return { name: fullName };
 };

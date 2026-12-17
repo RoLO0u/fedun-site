@@ -22,22 +22,24 @@ export const POST = withAuth(async (request: NextRequest, session) => {
   }
 
   const title = formData.get("title");
-  const shortName = formData.get("shortName");
+  const shortNameValue = formData.get("shortName");
   const stickerType = formData.get("stickerType");
   const emojiListValue = formData.get("emojiList");
   const file = formData.get("sticker");
 
   if (
     typeof title !== "string" ||
-    typeof shortName !== "string" ||
+    (shortNameValue !== null && typeof shortNameValue !== "string") ||
     typeof emojiListValue !== "string" ||
     !(file instanceof File)
   ) {
     return NextResponse.json(
-      { error: "Title, short name, emoji list, and first sticker file are required." },
+      { error: "Title, emoji list, and first sticker file are required." },
       { status: 400 },
     );
   }
+
+  const shortName = typeof shortNameValue === "string" ? shortNameValue : "";
 
   const normalizedType = stickerType === "custom_emoji" ? "custom_emoji" : "regular";
 

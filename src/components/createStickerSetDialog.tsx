@@ -18,14 +18,7 @@ import {
 import { StickerUpload } from "@/components/stickerUpload";
 import { StickerEmojiInput, parseStickerEmojiList } from "@/components/stickerEmojiInput";
 
-const slugifyShortName = (value: string) =>
-  value
-    .trim()
-    .replace(/[^A-Za-z0-9]+/g, "_")
-    .replace(/^[^A-Za-z]+/, "")
-    .replace(/_+/g, "_")
-    .replace(/_+$/, "")
-    .slice(0, 48);
+const MAX_SHORT_NAME_LENGTH = 10;
 
 const validateStickerFile = async (file: File, stickerType: "regular" | "custom_emoji") => {
   const extension = file.name.toLowerCase().split(".").pop();
@@ -97,7 +90,6 @@ export const CreateStickerSetDialog = ({
   const router = useRouter();
   const [title, setTitle] = useState("");
   const [shortName, setShortName] = useState("");
-  const [shortNameTouched, setShortNameTouched] = useState(false);
   const [stickerType, setStickerType] = useState<"regular" | "custom_emoji">("regular");
   const [stickerFile, setStickerFile] = useState<File | null>(null);
   const [emojiText, setEmojiText] = useState("😀");
@@ -106,17 +98,9 @@ export const CreateStickerSetDialog = ({
   const resetForm = () => {
     setTitle("");
     setShortName("");
-    setShortNameTouched(false);
     setStickerType("regular");
     setStickerFile(null);
     setEmojiText("😀");
-  };
-
-  const handleTitleChange = (nextTitle: string) => {
-    setTitle(nextTitle);
-    if (!shortNameTouched) {
-      setShortName(slugifyShortName(nextTitle));
-    }
   };
 
   const handleStickerTypeChange = (nextType: "regular" | "custom_emoji") => {
@@ -136,13 +120,14 @@ export const CreateStickerSetDialog = ({
 
     const normalizedShortName = shortName.trim();
     if (
-      !normalizedShortName ||
-      !/^[A-Za-z][A-Za-z0-9_]*$/.test(normalizedShortName) ||
-      normalizedShortName.includes("__") ||
-      normalizedShortName.endsWith("_")
+      normalizedShortName &&
+      (normalizedShortName.length > MAX_SHORT_NAME_LENGTH ||
+        !/^[A-Za-z][A-Za-z0-9_]*$/.test(normalizedShortName) ||
+        normalizedShortName.includes("__") ||
+        normalizedShortName.endsWith("_"))
     ) {
       toast.error(
-        "Short name must start with a letter, use only English letters, numbers, and single underscores, and not end with an underscore.",
+        `Short name must start with a letter, use only English letters, numbers, and single underscores, not end with an underscore, and be at most ${MAX_SHORT_NAME_LENGTH} characters.`,
       );
       return;
     }
@@ -238,7 +223,7 @@ export const CreateStickerSetDialog = ({
               id="create-sticker-set-title"
               autoFocus
               value={title}
-              onChange={(event) => handleTitleChange(event.target.value)}
+              onChange={(event) => setTitle(event.target.value)}
               placeholder="My cool stickers"
               maxLength={64}
               disabled={isCreating}
@@ -247,21 +232,17 @@ export const CreateStickerSetDialog = ({
           </div>
 
           <div className="space-y-1.5">
-            <Label htmlFor="create-sticker-set-short-name">Short name (link)</Label>
+            <Label htmlFor="create-sticker-set-short-name">Short name (optional)</Label>
             <Input
               id="create-sticker-set-short-name"
               value={shortName}
-              onChange={(event) => {
-                setShortNameTouched(true);
-                setShortName(event.target.value);
-              }}
-              placeholder="my_cool_stickers"
-              maxLength={48}
+              onChange={(event) => setShortName(event.target.value)}
+              placeholder="Auto-generated if left blank"
+              maxLength={MAX_SHORT_NAME_LENGTH}
               disabled={isCreating}
-              required
             />
             <p className="text-xs text-muted-foreground">
-              English letters, numbers, and single underscores, starting with a letter. The bot suffix is added automatically.
+              Up to {MAX_SHORT_NAME_LENGTH} characters (English letters, numbers, single underscores, starting with a letter). Leave blank to generate one automatically.
             </p>
           </div>
 

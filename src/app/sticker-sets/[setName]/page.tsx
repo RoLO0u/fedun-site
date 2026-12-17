@@ -379,7 +379,7 @@ const StickerSetPage = () => {
           </div>
           <div className="-mx-4 flex flex-wrap items-start justify-center gap-2 px-4">
             {cachedSet.stickers.map((sticker) => (
-              <Skeleton key={sticker.file_id} className="h-[114px] w-32 rounded-md" />
+              <Skeleton key={sticker.file_id} className="h-28.5 w-32 rounded-md" />
             ))}
           </div>
         </div>
