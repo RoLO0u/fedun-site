@@ -113,7 +113,9 @@ const LinkPage = () => {
     <div className="flex gap-2 flex-wrap grow justify-center content-center items-center h-full">
       <Card className="gap-4">
         <CardHeader>
-          <CardTitle>Simple URL Shortener</CardTitle>
+          <CardTitle>
+            <h1>Simple URL Shortener</h1>
+          </CardTitle>
           <CardDescription>
             Paste your link below to generate a short link. The short link will redirect to the original link when accessed.
           </CardDescription>

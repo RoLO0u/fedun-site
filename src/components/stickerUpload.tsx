@@ -1,10 +1,27 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { type Accept, type FileRejection, useDropzone } from "react-dropzone";
-import { CheckCircle2Icon, LoaderCircleIcon, UploadIcon } from "lucide-react";
+import { CheckCircle2Icon, LoaderCircleIcon, TypeIcon, UploadIcon } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+
+const StickerImageEditor = dynamic(
+  () =>
+    import("@/components/stickerImageEditor").then(
+      (mod) => mod.StickerImageEditor,
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-72 items-center justify-center rounded-lg border bg-muted/15">
+        <LoaderCircleIcon className="size-6 animate-spin text-muted-foreground" aria-label="Loading image editor" />
+      </div>
+    ),
+  },
+);
 
 const STATIC_STICKER_LIMIT = 512 * 1024;
 const MAX_SOURCE_IMAGE_SIZE = 25 * 1024 * 1024;
@@ -39,6 +56,42 @@ const createPngBlob = (canvas: HTMLCanvasElement) =>
       resolve(blob);
     }, "image/png");
   });
+
+export const canvasToStickerFile = async (
+  canvas: HTMLCanvasElement,
+  fileName: string,
+  maxFileSize: number,
+) => {
+  for (const quality of [0.92, 0.82, 0.72, 0.62, 0.52, 0.42, 0.32, 0.22, 0.12]) {
+    let blob: Blob;
+    let extension: "png" | "webp";
+    try {
+      blob = await createWebpBlob(canvas, quality);
+      extension = "webp";
+    } catch {
+      blob = await createPngBlob(canvas);
+      extension = "png";
+      if (blob.size > maxFileSize) {
+        throw new Error(
+          `Your browser cannot create WEBP images, and the PNG image exceeds Telegram's ${Math.round(maxFileSize / 1024)} KB limit. Try a simpler image or another browser.`,
+        );
+      }
+    }
+
+    if (blob.size <= maxFileSize) {
+      const baseName = fileName.replace(/\.[^.]+$/, "");
+      const type = extension === "webp" ? "image/webp" : "image/png";
+      return new File([blob], `${baseName}.${extension}`, {
+        type,
+        lastModified: Date.now(),
+      });
+    }
+  }
+
+  throw new Error(
+    `This image could not be compressed to Telegram's ${Math.round(maxFileSize / 1024)} KB limit.`,
+  );
+};
 
 const optimizeStickerImage = async (
   file: File,
@@ -84,35 +137,7 @@ const optimizeStickerImage = async (
       context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     }
 
-    for (const quality of [0.92, 0.82, 0.72, 0.62, 0.52, 0.42, 0.32, 0.22, 0.12]) {
-      let blob: Blob;
-      let extension: "png" | "webp";
-      try {
-        blob = await createWebpBlob(canvas, quality);
-        extension = "webp";
-      } catch {
-        blob = await createPngBlob(canvas);
-        extension = "png";
-        if (blob.size > maxFileSize) {
-          throw new Error(
-            `Your browser cannot create WEBP images, and the PNG image exceeds Telegram's ${Math.round(maxFileSize / 1024)} KB limit. Try a simpler image or another browser.`,
-          );
-        }
-      }
-
-      if (blob.size <= maxFileSize) {
-        const baseName = file.name.replace(/\.[^.]+$/, "");
-        const type = extension === "webp" ? "image/webp" : "image/png";
-        return new File([blob], `${baseName}.${extension}`, {
-          type,
-          lastModified: Date.now(),
-        });
-      }
-    }
-
-    throw new Error(
-      `This image could not be compressed to Telegram's ${Math.round(maxFileSize / 1024)} KB limit.`,
-    );
+    return await canvasToStickerFile(canvas, file.name, maxFileSize);
   } finally {
     bitmap.close();
   }
@@ -161,11 +186,18 @@ export const StickerUpload = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [originalSize, setOriginalSize] = useState<number | null>(null);
   const [originalFileName, setOriginalFileName] = useState<string | null>(null);
+  const [sourceImageFile, setSourceImageFile] = useState<File | null>(null);
+  const [isBlankCanvasMode, setIsBlankCanvasMode] = useState(false);
+  const lastEmittedFileRef = useRef<File | null>(null);
+  const renderSeqRef = useRef(0);
 
   useEffect(() => {
-    if (!file) {
+    if (!file && lastEmittedFileRef.current !== null) {
+      lastEmittedFileRef.current = null;
       setOriginalSize(null);
       setOriginalFileName(null);
+      setSourceImageFile(null);
+      setIsBlankCanvasMode(false);
     }
   }, [file]);
 
@@ -194,10 +226,13 @@ export const StickerUpload = ({
       const selectedFile = acceptedFiles[0];
       if (!selectedFile) return;
 
+      lastEmittedFileRef.current = null;
       onFileChange(null);
       onOriginalFileNameChange?.(null);
       setOriginalSize(null);
       setOriginalFileName(null);
+      setSourceImageFile(null);
+      setIsBlankCanvasMode(false);
       const extension = selectedFile.name.toLowerCase().split(".").pop();
       if (!extension || !allowedExtensions.includes(extension)) {
         toast.error(
@@ -207,15 +242,39 @@ export const StickerUpload = ({
       }
 
       if (["png", "jpg", "jpeg", "webp"].includes(extension || "")) {
+        if (!transformImage) {
+          if (selectedFile.size > MAX_SOURCE_IMAGE_SIZE) {
+            toast.error("Choose an image smaller than 25 MB.");
+            return;
+          }
+          setOriginalSize(selectedFile.size);
+          setOriginalFileName(selectedFile.name);
+          onOriginalFileNameChange?.(selectedFile.name);
+          setSourceImageFile(selectedFile);
+          setIsProcessing(true);
+          const sequence = ++renderSeqRef.current;
+          try {
+            const optimizedFile = await optimizeStickerImage(
+              selectedFile,
+              stickerType,
+              maxStaticFileSize,
+            );
+            if (sequence === renderSeqRef.current) {
+              lastEmittedFileRef.current = optimizedFile;
+              onFileChange(optimizedFile);
+            }
+          } catch (error) {
+            toast.error(error instanceof Error ? error.message : "Could not prepare this image.");
+          } finally {
+            setIsProcessing(false);
+          }
+          return;
+        }
+
         setIsProcessing(true);
         try {
-          const optimizedFile = transformImage
-            ? await transformImage(selectedFile)
-            : await optimizeStickerImage(
-                selectedFile,
-                stickerType,
-                maxStaticFileSize,
-              );
+          const optimizedFile = await transformImage(selectedFile);
+          lastEmittedFileRef.current = optimizedFile;
           onFileChange(optimizedFile);
           onOriginalFileNameChange?.(selectedFile.name);
           setOriginalSize(selectedFile.size);
@@ -235,6 +294,7 @@ export const StickerUpload = ({
         return;
       }
 
+      lastEmittedFileRef.current = selectedFile;
       onFileChange(selectedFile);
       onOriginalFileNameChange?.(selectedFile.name);
       setOriginalFileName(selectedFile.name);
@@ -251,7 +311,7 @@ export const StickerUpload = ({
     ],
   );
 
-  const { getInputProps, getRootProps, isDragActive } = useDropzone({
+  const { getInputProps, getRootProps, isDragActive, open } = useDropzone({
     accept,
     multiple: false,
     maxFiles: 1,
@@ -259,45 +319,112 @@ export const StickerUpload = ({
     onDrop,
   });
 
+  const handleEditorCanvasChange = useCallback(
+    async (editedCanvas: HTMLCanvasElement) => {
+      const sequence = ++renderSeqRef.current;
+      const targetName = sourceImageFile?.name ?? "text-sticker.webp";
+      try {
+        const editedFile = await canvasToStickerFile(
+          editedCanvas,
+          targetName,
+          maxStaticFileSize,
+        );
+        if (sequence !== renderSeqRef.current) return;
+        lastEmittedFileRef.current = editedFile;
+        onFileChange(editedFile);
+      } catch (error) {
+        if (sequence !== renderSeqRef.current) return;
+        toast.error(error instanceof Error ? error.message : "Could not prepare edited image.");
+      }
+    },
+    [maxStaticFileSize, onFileChange, sourceImageFile],
+  );
+
+  const handleClear = () => {
+    renderSeqRef.current += 1;
+    lastEmittedFileRef.current = null;
+    setSourceImageFile(null);
+    setIsBlankCanvasMode(false);
+    setOriginalFileName(null);
+    setOriginalSize(null);
+    onFileChange(null);
+    onOriginalFileNameChange?.(null);
+  };
+
+  const showInlineEditor = !transformImage && (Boolean(sourceImageFile) || isBlankCanvasMode);
+
   return (
-    <div
-      {...getRootProps({
-        "aria-label": `Choose or drop a ${fileLabel} file`,
-      })}
-      className={cn(
-        "flex min-h-28 cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-5 text-center transition-colors",
-        isDragActive
-          ? "border-primary bg-primary/5 text-foreground"
-          : "border-muted-foreground/30 text-muted-foreground hover:border-primary/60 hover:text-foreground",
-      )}
-    >
+    <div className="space-y-2">
       <input {...getInputProps()} />
-      {isProcessing ? (
-        <LoaderCircleIcon className="size-6 animate-spin" aria-hidden="true" />
-      ) : file ? (
-        <CheckCircle2Icon className="size-6 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+      {showInlineEditor ? (
+        <StickerImageEditor
+          sourceFile={sourceImageFile}
+          stickerType={stickerType}
+          fileSizeLabel={file ? formatFileSize(file.size) : null}
+          onReplaceFile={open}
+          onClear={handleClear}
+          onCanvasChange={(canvas) => void handleEditorCanvasChange(canvas)}
+        />
       ) : (
-        <UploadIcon className="size-6" aria-hidden="true" />
-      )}
-      {isProcessing ? (
-        <span>{processingLabel}</span>
-      ) : file ? (
-        <span className="break-all">
-          <span className="font-medium text-foreground">File selected</span>
-          <span className="mt-1 block">{originalFileName ?? file.name} · {formatFileSize(file.size)}</span>
-          {originalSize !== null && (
-            <span className="mt-1 block text-xs text-muted-foreground">
-              Prepared automatically: {formatFileSize(originalSize)} → {formatFileSize(file.size)}
-            </span>
+        <>
+          <div
+            {...getRootProps({
+              "aria-label": `Choose or drop a ${fileLabel} file`,
+            })}
+            className={cn(
+              "flex min-h-28 cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-5 text-center transition-colors",
+              isDragActive
+                ? "border-primary bg-primary/5 text-foreground"
+                : "border-muted-foreground/30 text-muted-foreground hover:border-primary/60 hover:text-foreground",
+            )}
+          >
+            {isProcessing ? (
+              <LoaderCircleIcon className="size-6 animate-spin" aria-hidden="true" />
+            ) : file ? (
+              <CheckCircle2Icon className="size-6 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            ) : (
+              <UploadIcon className="size-6" aria-hidden="true" />
+            )}
+            {isProcessing ? (
+              <span>{processingLabel}</span>
+            ) : file ? (
+              <span className="break-all">
+                <span className="font-medium text-foreground">File selected</span>
+                <span className="mt-1 block">{originalFileName ?? file.name} · {formatFileSize(file.size)}</span>
+                {originalSize !== null && (
+                  <span className="mt-1 block text-xs text-muted-foreground">
+                    Prepared automatically: {formatFileSize(originalSize)} → {formatFileSize(file.size)}
+                  </span>
+                )}
+                <span className="mt-1 block text-xs">Click or drop another file to replace it</span>
+              </span>
+            ) : (
+              <span>
+                {isDragActive
+                  ? `Drop the ${fileLabel} here`
+                  : `Drag and drop, or click to choose a ${fileLabel}`}
+              </span>
+            )}
+          </div>
+          {!file && !isProcessing && !transformImage && (
+            <div className="flex justify-center">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setSourceImageFile(null);
+                  setIsBlankCanvasMode(true);
+                  setOriginalFileName("text-sticker.webp");
+                  onOriginalFileNameChange?.("text-sticker.webp");
+                }}
+              >
+                <TypeIcon className="size-4" aria-hidden="true" />
+                Create text {fileLabel}
+              </Button>
+            </div>
           )}
-          <span className="mt-1 block text-xs">Click or drop another file to replace it</span>
-        </span>
-      ) : (
-        <span>
-          {isDragActive
-            ? `Drop the ${fileLabel} here`
-            : `Drag and drop, or click to choose a ${fileLabel}`}
-        </span>
+        </>
       )}
     </div>
   );

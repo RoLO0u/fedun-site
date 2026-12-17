@@ -1,5 +1,6 @@
-"use server";
-
+import { cache } from "react";
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import {
   Popover,
   PopoverContent,
@@ -9,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { PostTableOfContents } from "@/components/postTableOfContents";
 import { getPostById } from "@/lib/db/postActions";
+import { getSiteUrl, SITE_NAME } from "@/lib/site";
 import { MDXRemote } from "next-mdx-remote/rsc";
 import {
   AlertCircleIcon,
@@ -17,6 +19,67 @@ import {
 import rehypePrettyCode from "rehype-pretty-code";
 import rehypeSlug from "rehype-slug";
 import GithubSlugger from 'github-slugger';
+
+const getCachedPost = cache((postId: string) => getPostById(postId));
+
+function extractExcerpt(markdown: string, maxLength = 160): string {
+  const plain = markdown
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`]*`/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[*_~>-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (plain.length <= maxLength) return plain;
+  return `${plain.slice(0, maxLength - 1).trimEnd()}…`;
+}
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ "post-id": string }>;
+}): Promise<Metadata> {
+  const postId = (await params)["post-id"];
+  const post = await getCachedPost(postId);
+
+  if (!post) {
+    return {
+      title: "Post Not Found",
+      robots: {
+        index: false,
+        follow: false,
+      },
+    };
+  }
+
+  const description = extractExcerpt(post.content) || `Read ${post.title} on ${SITE_NAME}.`;
+  const canonicalPath = `/post/${encodeURIComponent(post.id)}`;
+
+  return {
+    title: post.title,
+    description,
+    alternates: {
+      canonical: canonicalPath,
+    },
+    openGraph: {
+      type: "article",
+      title: post.title,
+      description,
+      url: canonicalPath,
+      publishedTime: post.publishedAt?.toISOString(),
+      modifiedTime: post.updatedAt?.toISOString(),
+    },
+    twitter: {
+      card: "summary",
+      title: post.title,
+      description,
+    },
+  };
+}
 
 function getHeadings(source: string) {
   const slugger = new GithubSlugger();
@@ -65,20 +128,37 @@ const postPage = async ({
   params: Promise<{ "post-id": string }>;
 }) => {
   const postId = (await params)["post-id"];
-  const post = await getPostById(postId);
+  const post = await getCachedPost(postId);
 
   if (!post) {
-    return (
-      <div className="flex flex-col grow items-center justify-center">
-        <h1 className="text-4xl font-bold mb-4">Post Not Found</h1>
-        <p className="text-lg text-muted-foreground">
-          The post you are looking for does not exist.
-        </p>
-      </div>
-    );
+    notFound();
   }
 
   const headings = getHeadings(post.content);
+  const siteUrl = getSiteUrl();
+  const postUrl = `${siteUrl}/post/${encodeURIComponent(post.id)}`;
+  const jsonLd = {
+    "@context": "https://schema.org",
+    "@type": "Article",
+    headline: post.title,
+    description: extractExcerpt(post.content),
+    datePublished: post.publishedAt?.toISOString(),
+    dateModified: post.updatedAt?.toISOString(),
+    mainEntityOfPage: {
+      "@type": "WebPage",
+      "@id": postUrl,
+    },
+    author: {
+      "@type": "Person",
+      name: "Roman Fedun",
+      url: `${siteUrl}/contact`,
+    },
+    publisher: {
+      "@type": "Person",
+      name: SITE_NAME,
+      url: siteUrl,
+    },
+  };
 
   const dateTime = {
     published: {
@@ -116,6 +196,12 @@ const postPage = async ({
 
   return (
     <div className="py-10 px-4 flex flex-row gap-10">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c"),
+        }}
+      />
       <article className="flex grow min-w-0 w-full flex-col">
         <h1 className="text-5xl flex md:justify-center items-center font-extrabold mb-2">{post.title}</h1>
         <p className="text-muted-foreground text-sm flex md:justify-center items-center">

@@ -87,10 +87,12 @@ const AnalyzePage = () => {
     <div className="flex flex-col grow justify-center items-center h-full">
       <Card className="gap-4 sm:w-96 w-90 md:w-120">
         <CardHeader>
-          <CardTitle>Telegram Group Chat Analyzer</CardTitle>
+          <CardTitle>
+            <h1>Telegram Group Chat Analyzer</h1>
+          </CardTitle>
           <CardDescription>
-            Show activity of users in any group chat, their best messages, and
-            more
+            Analyze a Telegram JSON chat export locally in your browser to view
+            user activity, top messages, reactions, and word statistics.
           </CardDescription>
         </CardHeader>
         <CardContent>

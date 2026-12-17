@@ -1,6 +1,20 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ExternalLinkIcon } from "lucide-react";
 import { SiGithub, SiX, SiTelegram, SiGmail, SiBluesky } from "@icons-pack/react-simple-icons";
+
+export const metadata: Metadata = {
+  title: "Contact",
+  description: "Contact Roman Fedun via email, Telegram, GitHub, X, or Bluesky.",
+  alternates: {
+    canonical: "/contact",
+  },
+  openGraph: {
+    title: "Contact",
+    description: "Contact Roman Fedun via email, Telegram, GitHub, X, or Bluesky.",
+    url: "/contact",
+  },
+};
 
 const ContactPage = () => {
   return (

@@ -53,10 +53,14 @@ const StickerSetsPage = () => {
 
   if (!session || !session.user || session.user.isAnonymous) {
     return (
-      <div className="flex flex-col items-center justify-center grow py-2">
-        <h1 className="text-2xl font-bold mb-4">{!session || !session.user ? "You are not logged in!" : "You're logged in anonymously"}</h1>
-        <p className="text-lg text-gray-600">Please log in to view your sticker sets.</p>
-        <GoogleSignInButton callbackURL={window.location.href} className="mt-3 mb-1" shrink={false} />
+      <div className="flex flex-col items-center justify-center grow py-2 text-center">
+        <h1 className="text-2xl font-bold mb-2">Telegram Sticker Sets Manager</h1>
+        <p className="text-base text-muted-foreground max-w-md mb-4">
+          {!session || !session.user
+            ? "Create, preview, reorder stickers, and manage thumbnails for your Telegram sticker packs. Sign in to view your sticker sets."
+            : "You are signed in anonymously. Sign in with Google to view and manage your Telegram sticker sets."}
+        </p>
+        <GoogleSignInButton callbackURL={window.location.href} className="mt-1 mb-1" shrink={false} />
       </div>
     );
   }

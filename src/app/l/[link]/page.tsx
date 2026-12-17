@@ -1,7 +1,5 @@
-"use server";
-
 import { getLinkByShortUrl, incrementAccessCount } from "@/lib/db/linkActions";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { headers } from "next/headers";
 import geoip from "geoip-lite";
 
@@ -14,7 +12,7 @@ const redirectPage = async ({
   const foundLink = await getLinkByShortUrl(link.link);
 
   if (!foundLink) {
-    return null;
+    notFound();
   }
 
   if (foundLink.collectStats) {
@@ -27,6 +25,6 @@ const redirectPage = async ({
   }
 
   return redirect(foundLink.url);
-}
+};
 
 export default redirectPage;

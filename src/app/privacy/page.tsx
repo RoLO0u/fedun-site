@@ -1,3 +1,20 @@
+import type { Metadata } from "next";
+
+export const metadata: Metadata = {
+  title: "Privacy Policy",
+  description:
+    "How Fedun.Site handles data across the local Telegram chat analyzer, URL shortener, and Telegram sticker sets editor.",
+  alternates: {
+    canonical: "/privacy",
+  },
+  openGraph: {
+    title: "Privacy Policy",
+    description:
+      "How Fedun.Site handles data across the local Telegram chat analyzer, URL shortener, and Telegram sticker sets editor.",
+    url: "/privacy",
+  },
+};
+
 const PrivacyPolicyPage = () => {
   return (
     <div className="mx-auto flex w-full max-w-3xl grow flex-col gap-4 py-5 leading-7">
