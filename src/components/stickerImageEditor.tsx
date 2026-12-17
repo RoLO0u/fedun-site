@@ -864,17 +864,18 @@ export const StickerImageEditor = ({
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border bg-muted/15 p-3">
-      <div className="flex min-h-8 flex-wrap items-center justify-between gap-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <Button
             type="button"
             variant="outline"
             size="sm"
+            className="px-2"
             disabled={isCropping}
             onClick={handleAddText}
           >
             <TypeIcon className="size-4" aria-hidden="true" />
-            Add text
+            Text
           </Button>
           {sourceFile && (
             <>
@@ -882,6 +883,7 @@ export const StickerImageEditor = ({
                 type="button"
                 variant={isCropping ? "default" : "outline"}
                 size="sm"
+                className="px-2"
                 disabled={!loadedImage}
                 onClick={() => (isCropping ? setIsCropping(false) : handleStartCrop())}
               >
@@ -892,6 +894,7 @@ export const StickerImageEditor = ({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="px-2"
                 disabled={isCropping}
                 onClick={handleFitImage}
                 title="Fit image inside frame"
@@ -903,6 +906,7 @@ export const StickerImageEditor = ({
                 type="button"
                 variant="outline"
                 size="sm"
+                className="px-2"
                 disabled={isCropping}
                 onClick={handleFillImage}
                 title="Fill frame"

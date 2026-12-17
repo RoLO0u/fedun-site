@@ -515,7 +515,9 @@ export const createStickerSet = async (
   const fullName = `${baseName}${watermark}`;
   const storedPackName = SET_WATERMARK ? baseName : fullName;
 
-  const existingPacks = owner.packs ?? [];
+  const existingPacks = (owner.packs ?? []).filter(
+    (packName): packName is string => typeof packName === "string" && packName.length > 0,
+  );
   if (
     existingPacks.some(
       (packName) =>
@@ -597,7 +599,7 @@ export const createStickerSet = async (
   await telegram_db
     .update(users)
     .set({ packs: [...existingPacks, storedPackName] })
-    .where(eq(users.userId, owner.userId));
+    .where(eq(users.email, userEmail));
 
   return { name: fullName };
 };
@@ -876,7 +878,9 @@ export const deleteStickerSet = async (
   await callTelegram("deleteStickerSet", { name: telegramSetName });
 
   const remainingPacks = (owner.packs ?? []).filter(
-    (packName) =>
+    (packName): packName is string =>
+      typeof packName === "string" &&
+      packName.length > 0 &&
       packName !== setName &&
       packName !== telegramSetName &&
       !(SET_WATERMARK && `${packName}${SET_WATERMARK}` === telegramSetName),
@@ -885,7 +889,7 @@ export const deleteStickerSet = async (
   await telegram_db
     .update(users)
     .set({ packs: remainingPacks })
-    .where(eq(users.userId, owner.userId));
+    .where(eq(users.email, userEmail));
 
   return true;
 };
