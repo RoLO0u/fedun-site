@@ -213,6 +213,17 @@ const validateDimensions = (
   }
 };
 
+const getStickerMimeType = (extension: string | undefined, fallback?: string) =>
+  extension === "webm"
+    ? "video/webm"
+    : extension === "tgs"
+      ? "application/x-tgsticker"
+      : extension === "png"
+        ? "image/png"
+        : extension === "webp"
+          ? "image/webp"
+          : fallback || "application/octet-stream";
+
 const validateStickerFile = (
   fileName: string,
   data: Buffer,
@@ -270,8 +281,14 @@ const validateStickerFile = (
   }
 
   if (extension === "webm") {
-    if (data.length > 256 * 1024) {
-      throw new StickerSetActionError("Video stickers must not exceed 256 KB.", 413);
+    const maxWebmSize = stickerType === "custom_emoji" ? 64 * 1024 : 256 * 1024;
+    if (data.length > maxWebmSize) {
+      throw new StickerSetActionError(
+        stickerType === "custom_emoji"
+          ? "Custom emoji WEBM files must not exceed 64 KB."
+          : "Video stickers must not exceed 256 KB.",
+        413,
+      );
     }
     if (
       data.length < 4 ||
@@ -558,7 +575,7 @@ export const createStickerSet = async (
     : extension === "tgs"
       ? 64 * 1024
       : extension === "webm"
-        ? 256 * 1024
+        ? (stickerType === "custom_emoji" ? 64 * 1024 : 256 * 1024)
         : undefined;
   if (!maxFileSize) {
     throw new StickerSetActionError(
@@ -590,7 +607,7 @@ export const createStickerSet = async (
   );
   payload.set(
     "sticker_file_0",
-    new Blob([fileData], { type: file.type || "application/octet-stream" }),
+    new Blob([fileData], { type: getStickerMimeType(extension, file.type) }),
     `sticker.${extension}`,
   );
 
@@ -656,7 +673,7 @@ export const addStickerToSet = async (
     : extension === "tgs"
       ? 64 * 1024
       : extension === "webm"
-        ? 256 * 1024
+        ? (stickerSet.sticker_type === "custom_emoji" ? 64 * 1024 : 256 * 1024)
         : undefined;
   if (!maxFileSize) {
     throw new StickerSetActionError(
@@ -683,7 +700,7 @@ export const addStickerToSet = async (
   );
   stickerData.set(
     "sticker_file",
-    new Blob([fileData], { type: file.type || "application/octet-stream" }),
+    new Blob([fileData], { type: getStickerMimeType(extension, file.type) }),
     `sticker.${extension}`,
   );
 

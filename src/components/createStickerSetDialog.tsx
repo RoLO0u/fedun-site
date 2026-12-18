@@ -15,68 +15,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { StickerUpload } from "@/components/stickerUpload";
+import { StickerUpload, validateStickerFile } from "@/components/stickerUpload";
 import { StickerEmojiInput, parseStickerEmojiList } from "@/components/stickerEmojiInput";
 
 const MAX_SHORT_NAME_LENGTH = 10;
-
-const validateStickerFile = async (file: File, stickerType: "regular" | "custom_emoji") => {
-  const extension = file.name.toLowerCase().split(".").pop();
-  const maxSizeByExtension: Record<string, number> = {
-    png: 512 * 1024,
-    webp: 512 * 1024,
-    tgs: 64 * 1024,
-    webm: 256 * 1024,
-  };
-  const maxSize = extension ? maxSizeByExtension[extension] : undefined;
-  if (!maxSize) {
-    throw new Error("Choose a PNG, WEBP, TGS, or WEBM sticker file.");
-  }
-
-  const validateDimensions = (width: number, height: number) => {
-    if (stickerType === "custom_emoji") {
-      if (width !== 100 || height !== 100) {
-        throw new Error("Custom emoji stickers must be 100×100 pixels.");
-      }
-    } else if (width > 512 || height > 512 || (width !== 512 && height !== 512)) {
-      throw new Error(
-        "Sticker dimensions must be at most 512×512 pixels, with one side exactly 512 pixels.",
-      );
-    }
-  };
-
-  if (extension === "webm") {
-    const objectUrl = URL.createObjectURL(file);
-    const video = document.createElement("video");
-    video.preload = "metadata";
-    video.src = objectUrl;
-    try {
-      await new Promise<void>((resolve, reject) => {
-        video.onloadedmetadata = () => resolve();
-        video.onerror = () => reject(new Error("Could not read WEBM video metadata."));
-      });
-      validateDimensions(video.videoWidth, video.videoHeight);
-      if (!Number.isFinite(video.duration) || video.duration > 3) {
-        throw new Error("Video stickers must be no longer than 3 seconds. Trim the video before upload.");
-      }
-    } finally {
-      URL.revokeObjectURL(objectUrl);
-    }
-  }
-
-  if (file.size > maxSize) {
-    throw new Error(`This file exceeds Telegram's ${Math.round(maxSize / 1024)} KB limit.`);
-  }
-
-  if (extension === "png" || extension === "webp") {
-    const bitmap = await createImageBitmap(file);
-    try {
-      validateDimensions(bitmap.width, bitmap.height);
-    } finally {
-      bitmap.close();
-    }
-  }
-};
 
 export const CreateStickerSetDialog = ({
   open,
@@ -278,8 +220,10 @@ export const CreateStickerSetDialog = ({
               onFileChange={setStickerFile}
             />
             <p className="text-xs text-muted-foreground">
-              Telegram requires at least one sticker to create a pack. Images are automatically resized to{" "}
-              {stickerType === "custom_emoji" ? "100×100 px" : "512 px"}.
+              Telegram requires at least one sticker to create a pack.{" "}
+              {stickerType === "custom_emoji"
+                ? "Images and WEBM videos are automatically converted to 100×100 px."
+                : "Images are automatically resized to 512 px."}
             </p>
           </div>
 

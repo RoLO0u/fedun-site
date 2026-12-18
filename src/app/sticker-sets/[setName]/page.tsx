@@ -17,6 +17,7 @@ import { StickerEmojiInput, parseStickerEmojiList } from "@/components/stickerEm
 import {
   StickerUpload,
   createStickerThumbnailFile,
+  validateStickerFile,
 } from "@/components/stickerUpload";
 import { convertStickerVideoToWebm } from "@/lib/imageToWebm";
 import { toast } from "sonner";
@@ -27,6 +28,7 @@ import {
   MoreHorizontalIcon,
   MouseRightIcon,
   MoveIcon,
+  PlusIcon,
   SendIcon,
   SmartphoneIcon,
   Trash2Icon,
@@ -48,64 +50,6 @@ import {
 import { useStickerSetsLayout } from "@/components/stickerSetsLayout";
 
 const ALLOWED_THUMBNAIL_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "tgs", "webm"];
-
-const validateStickerFile = async (file: File, stickerType: string) => {
-  const extension = file.name.toLowerCase().split(".").pop();
-  const maxSizeByExtension: Record<string, number> = {
-    png: 512 * 1024,
-    webp: 512 * 1024,
-    tgs: 64 * 1024,
-    webm: 256 * 1024,
-  };
-  const maxSize = extension ? maxSizeByExtension[extension] : undefined;
-  if (!maxSize) {
-    throw new Error("Choose a PNG, WEBP, TGS, or WEBM sticker file.");
-  }
-
-  const validateDimensions = (width: number, height: number) => {
-    if (stickerType === "custom_emoji") {
-      if (width !== 100 || height !== 100) {
-        throw new Error("Custom emoji stickers must be 100×100 pixels.");
-      }
-    } else if (width > 512 || height > 512 || (width !== 512 && height !== 512)) {
-      throw new Error(
-        "Sticker dimensions must be at most 512×512 pixels, with one side exactly 512 pixels.",
-      );
-    }
-  };
-
-  if (extension === "webm") {
-    const objectUrl = URL.createObjectURL(file);
-    const video = document.createElement("video");
-    video.preload = "metadata";
-    video.src = objectUrl;
-    try {
-      await new Promise<void>((resolve, reject) => {
-        video.onloadedmetadata = () => resolve();
-        video.onerror = () => reject(new Error("Could not read WEBM video metadata."));
-      });
-      validateDimensions(video.videoWidth, video.videoHeight);
-      if (!Number.isFinite(video.duration) || video.duration > 3) {
-        throw new Error("Video stickers must be no longer than 3 seconds. Trim the video before upload.");
-      }
-    } finally {
-      URL.revokeObjectURL(objectUrl);
-    }
-  }
-
-  if (file.size > maxSize) {
-    throw new Error(`This file exceeds Telegram's ${Math.round(maxSize / 1024)} KB limit.`);
-  }
-
-  if (extension === "png" || extension === "webp") {
-    const bitmap = await createImageBitmap(file);
-    try {
-      validateDimensions(bitmap.width, bitmap.height);
-    } finally {
-      bitmap.close();
-    }
-  }
-};
 
 const getThumbnailActionErrorMessage = (error: unknown) => {
   if (!(error instanceof Error)) {
@@ -555,16 +499,12 @@ const StickerSetPage = () => {
         <div className="flex items-center gap-2">
           <Button asChild variant="outline" size="sm">
             <a
-              href={getTelegramShareSetUrl({
-                name: stickerSet.name,
-                title: displayTitle,
-                sticker_type: stickerSet.sticker_type,
-              })}
+              href={getTelegramStickerSetUrl(stickerSet)}
               target="_blank"
               rel="noopener noreferrer"
             >
-              <SendIcon aria-hidden="true" />
-              Send set
+              <ExternalLinkIcon aria-hidden="true" />
+              Open in Telegram
             </a>
           </Button>
           {!selectionMode && stickerItems.length > 0 && (
@@ -590,14 +530,22 @@ const StickerSetPage = () => {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => setIsAddStickerDialogOpen(true)}>
+                <PlusIcon />
+                Add sticker
+              </DropdownMenuItem>
               <DropdownMenuItem asChild>
                 <a
-                  href={getTelegramStickerSetUrl(stickerSet)}
+                  href={getTelegramShareSetUrl({
+                    name: stickerSet.name,
+                    title: displayTitle,
+                    sticker_type: stickerSet.sticker_type,
+                  })}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  <ExternalLinkIcon />
-                  Open in Telegram
+                  <SendIcon />
+                  Send set
                 </a>
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setIsThumbnailDialogOpen(true)}>
@@ -647,7 +595,7 @@ const StickerSetPage = () => {
               fileLabel="thumbnail"
             />
             <p className="text-xs text-muted-foreground">
-              PNG, JPG, and WEBP images are resized to 100×100 automatically (up to 128 KB). TGS and WEBM thumbnails must be at most 32 KB.
+              PNG, JPG, and WEBP images are resized to 100×100 automatically (up to 128 KB). WEBM videos are converted to 100×100 VP9 (up to 32 KB). TGS thumbnails must be at most 32 KB.
             </p>
             {thumbnailFile && (
               <div className="flex items-center justify-between gap-3 text-sm">
@@ -759,14 +707,9 @@ const StickerSetPage = () => {
               PNG, JPG, and WEBP images are resized and compressed to Telegram&apos;s 512 KB limit,
               then converted to WEBP automatically.
               {stickerSet.sticker_type === "custom_emoji"
-                ? " Custom emoji images are fitted to 100×100 px."
-                : " Regular and mask images are fitted with one side at 512 px."}
-              {stickerSet.sticker_type === "custom_emoji"
-                ? " Custom emoji TGS/WEBM must be 100×100 px."
-                : " TGS must be 512×512 px; WEBM must have one side at 512 px."}
-              {" "}TGS must be at most 64 KB, 30–60 FPS, and 3 seconds or shorter. WEBM must be at
-              most 256 KB, use VP9, have no audio, and be 3 seconds or shorter. Long videos need
-              to be trimmed before upload.
+                ? " Custom emoji images and WEBM videos (up to 4 MB) are automatically converted to 100×100 px (VP9, no audio, up to 64 KB, trimmed to 3 seconds if longer). Custom emoji TGS must be 100×100 px."
+                : " Regular and mask images are fitted with one side at 512 px. TGS must be 512×512 px; WEBM must have one side at 512 px, be at most 256 KB, use VP9, have no audio, and be 3 seconds or shorter."}
+              {" "}TGS must be at most 64 KB, 30–60 FPS, and 3 seconds or shorter.
             </p>
             <p className="text-xs text-muted-foreground">
               {stickerSet.stickers.length} of {stickerLimit} stickers in this set.

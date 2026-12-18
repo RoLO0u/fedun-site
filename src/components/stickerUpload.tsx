@@ -7,6 +7,7 @@ import { CheckCircle2Icon, LoaderCircleIcon, TypeIcon, UploadIcon } from "lucide
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { convertWebmForEmoji } from "@/lib/imageToWebm";
 
 const StickerImageEditor = dynamic(
   () =>
@@ -25,6 +26,80 @@ const StickerImageEditor = dynamic(
 
 const STATIC_STICKER_LIMIT = 512 * 1024;
 const MAX_SOURCE_IMAGE_SIZE = 25 * 1024 * 1024;
+const WEBM_SIGNATURE = [0x1a, 0x45, 0xdf, 0xa3];
+
+export const validateStickerFile = async (file: File, stickerType: string) => {
+  const extension = file.name.toLowerCase().split(".").pop();
+  const maxSizeByExtension: Record<string, number> = {
+    png: 512 * 1024,
+    webp: 512 * 1024,
+    tgs: 64 * 1024,
+    webm: stickerType === "custom_emoji" ? 64 * 1024 : 256 * 1024,
+  };
+  const maxSize = extension ? maxSizeByExtension[extension] : undefined;
+  if (!maxSize) {
+    throw new Error("Choose a PNG, WEBP, TGS, or WEBM sticker file.");
+  }
+
+  if (file.size > maxSize) {
+    throw new Error(`This file exceeds Telegram's ${Math.round(maxSize / 1024)} KB limit.`);
+  }
+
+  const validateDimensions = (width: number, height: number) => {
+    if (stickerType === "custom_emoji") {
+      if (width !== 100 || height !== 100) {
+        throw new Error("Custom emoji stickers must be 100×100 pixels.");
+      }
+    } else if (width > 512 || height > 512 || (width !== 512 && height !== 512)) {
+      throw new Error(
+        "Sticker dimensions must be at most 512×512 pixels, with one side exactly 512 pixels.",
+      );
+    }
+  };
+
+  if (extension === "webm") {
+    if (file.size < WEBM_SIGNATURE.length) {
+      throw new Error("The selected file is not a valid WEBM video.");
+    }
+    const signature = new Uint8Array(await file.slice(0, WEBM_SIGNATURE.length).arrayBuffer());
+    if (!WEBM_SIGNATURE.every((byte, index) => signature[index] === byte)) {
+      throw new Error("The selected file is not a valid WEBM video.");
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.src = objectUrl;
+    try {
+      const loaded = await new Promise<boolean>((resolve) => {
+        video.onloadedmetadata = () => resolve(true);
+        video.onerror = () => resolve(false);
+      });
+      if (loaded) {
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          validateDimensions(video.videoWidth, video.videoHeight);
+        }
+        if (Number.isFinite(video.duration) && video.duration > 3.05) {
+          throw new Error(
+            "Video stickers must be no longer than 3 seconds. Trim the video before upload.",
+          );
+        }
+      }
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+    return;
+  }
+
+  if (extension === "png" || extension === "webp") {
+    const bitmap = await createImageBitmap(file);
+    try {
+      validateDimensions(bitmap.width, bitmap.height);
+    } finally {
+      bitmap.close();
+    }
+  }
+};
 
 const formatFileSize = (bytes: number) =>
   bytes >= 1024 * 1024
@@ -184,12 +259,20 @@ export const StickerUpload = ({
   processingLabel?: string;
 }) => {
   const [isProcessing, setIsProcessing] = useState(false);
+  const [activeProcessingLabel, setActiveProcessingLabel] = useState<string | null>(null);
   const [originalSize, setOriginalSize] = useState<number | null>(null);
   const [originalFileName, setOriginalFileName] = useState<string | null>(null);
   const [sourceImageFile, setSourceImageFile] = useState<File | null>(null);
   const [isBlankCanvasMode, setIsBlankCanvasMode] = useState(false);
+  const [videoPreviewUrl, setVideoPreviewUrl] = useState<string | null>(null);
   const lastEmittedFileRef = useRef<File | null>(null);
   const renderSeqRef = useRef(0);
+
+  useEffect(() => {
+    renderSeqRef.current += 1;
+    setIsProcessing(false);
+    setActiveProcessingLabel(null);
+  }, [stickerType]);
 
   useEffect(() => {
     if (!file && lastEmittedFileRef.current !== null) {
@@ -198,7 +281,24 @@ export const StickerUpload = ({
       setOriginalFileName(null);
       setSourceImageFile(null);
       setIsBlankCanvasMode(false);
+      setActiveProcessingLabel(null);
     }
+  }, [file]);
+
+  useEffect(() => {
+    const isWebm =
+      Boolean(file) &&
+      (file?.type === "video/webm" || file?.name.toLowerCase().endsWith(".webm"));
+    if (!file || !isWebm) {
+      setVideoPreviewUrl(null);
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    setVideoPreviewUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
   }, [file]);
 
   const accept: Accept = {};
@@ -226,6 +326,7 @@ export const StickerUpload = ({
       const selectedFile = acceptedFiles[0];
       if (!selectedFile) return;
 
+      renderSeqRef.current += 1;
       lastEmittedFileRef.current = null;
       onFileChange(null);
       onOriginalFileNameChange?.(null);
@@ -233,6 +334,7 @@ export const StickerUpload = ({
       setOriginalFileName(null);
       setSourceImageFile(null);
       setIsBlankCanvasMode(false);
+      setActiveProcessingLabel(null);
       const extension = selectedFile.name.toLowerCase().split(".").pop();
       if (!extension || !allowedExtensions.includes(extension)) {
         toast.error(
@@ -266,23 +368,76 @@ export const StickerUpload = ({
           } catch (error) {
             toast.error(error instanceof Error ? error.message : "Could not prepare this image.");
           } finally {
-            setIsProcessing(false);
+            if (sequence === renderSeqRef.current) {
+              setIsProcessing(false);
+            }
           }
           return;
         }
 
         setIsProcessing(true);
+        const sequence = ++renderSeqRef.current;
         try {
           const optimizedFile = await transformImage(selectedFile);
-          lastEmittedFileRef.current = optimizedFile;
-          onFileChange(optimizedFile);
-          onOriginalFileNameChange?.(selectedFile.name);
-          setOriginalSize(selectedFile.size);
-          setOriginalFileName(selectedFile.name);
+          if (sequence === renderSeqRef.current) {
+            lastEmittedFileRef.current = optimizedFile;
+            onFileChange(optimizedFile);
+            onOriginalFileNameChange?.(selectedFile.name);
+            setOriginalSize(selectedFile.size);
+            setOriginalFileName(selectedFile.name);
+          }
         } catch (error) {
-          toast.error(error instanceof Error ? error.message : "Could not prepare this image.");
+          if (sequence === renderSeqRef.current) {
+            toast.error(error instanceof Error ? error.message : "Could not prepare this image.");
+          }
         } finally {
-          setIsProcessing(false);
+          if (sequence === renderSeqRef.current) {
+            setIsProcessing(false);
+          }
+        }
+        return;
+      }
+
+      if (extension === "webm" && stickerType === "custom_emoji" && !transformImage) {
+        const target =
+          maxNonImageFileSize && maxNonImageFileSize <= 32 * 1024
+            ? "thumbnail"
+            : "custom_emoji";
+        setIsProcessing(true);
+        setActiveProcessingLabel(
+          target === "thumbnail"
+            ? "Converting WEBM thumbnail to 100×100…"
+            : "Converting WEBM to 100×100 custom emoji…",
+        );
+        const sequence = ++renderSeqRef.current;
+        try {
+          const prepared = await convertWebmForEmoji(selectedFile, { target });
+          if (sequence !== renderSeqRef.current) return;
+          lastEmittedFileRef.current = prepared.file;
+          onFileChange(prepared.file);
+          onOriginalFileNameChange?.(selectedFile.name);
+          setOriginalFileName(selectedFile.name);
+          if (prepared.converted) {
+            setOriginalSize(selectedFile.size);
+          }
+          if (prepared.trimmed) {
+            toast.info(
+              target === "thumbnail"
+                ? "WEBM thumbnail was trimmed to 1 second."
+                : "WEBM video was trimmed to Telegram's 3-second limit.",
+            );
+          }
+        } catch (error) {
+          if (sequence === renderSeqRef.current) {
+            toast.error(
+              error instanceof Error ? error.message : "Could not prepare this WEBM video.",
+            );
+          }
+        } finally {
+          if (sequence === renderSeqRef.current) {
+            setIsProcessing(false);
+            setActiveProcessingLabel(null);
+          }
         }
         return;
       }
@@ -380,13 +535,23 @@ export const StickerUpload = ({
           >
             {isProcessing ? (
               <LoaderCircleIcon className="size-6 animate-spin" aria-hidden="true" />
+            ) : file && videoPreviewUrl ? (
+              <video
+                src={videoPreviewUrl}
+                autoPlay
+                loop
+                muted
+                playsInline
+                aria-label="Selected WEBM preview"
+                className="size-24 rounded-md border bg-muted/40 object-contain"
+              />
             ) : file ? (
               <CheckCircle2Icon className="size-6 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
             ) : (
               <UploadIcon className="size-6" aria-hidden="true" />
             )}
             {isProcessing ? (
-              <span>{processingLabel}</span>
+              <span>{activeProcessingLabel ?? processingLabel}</span>
             ) : file ? (
               <span className="break-all">
                 <span className="font-medium text-foreground">File selected</span>

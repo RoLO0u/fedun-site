@@ -1,5 +1,7 @@
 const MAX_SOURCE_SIZE = 25 * 1024 * 1024;
 const MAX_VIDEO_SOURCE_SIZE = 256 * 1024;
+const MAX_EMOJI_WEBM_SOURCE_SIZE = 4 * 1024 * 1024;
+const MAX_EMOJI_WEBM_SIZE = 64 * 1024;
 const MAX_WEBM_SIZE = 32 * 1024;
 const RECORDING_BITRATES = [160_000, 100_000, 60_000, 35_000];
 const WEBM_SIGNATURE = [0x1a, 0x45, 0xdf, 0xa3];
@@ -118,6 +120,72 @@ export const convertStickerVideoToWebm = async (
   );
   onStatus?.("server");
   return postToServer(formData, MAX_WEBM_SIZE);
+};
+
+export const convertWebmForEmoji = async (
+  file: File,
+  options?: { target?: "custom_emoji" | "thumbnail" },
+): Promise<{ file: File; converted: boolean; trimmed: boolean }> => {
+  if (file.size > MAX_EMOJI_WEBM_SOURCE_SIZE) {
+    throw new Error("Choose a WEBM video smaller than 4 MB.");
+  }
+  if (file.size < WEBM_SIGNATURE.length) {
+    throw new Error("The selected file is not a valid WEBM video.");
+  }
+
+  const signature = new Uint8Array(await file.slice(0, WEBM_SIGNATURE.length).arrayBuffer());
+  if (!WEBM_SIGNATURE.every((byte, index) => signature[index] === byte)) {
+    throw new Error("The selected file is not a valid WEBM video.");
+  }
+
+  const target = options?.target ?? "custom_emoji";
+  const maxSize = target === "thumbnail" ? MAX_WEBM_SIZE : MAX_EMOJI_WEBM_SIZE;
+  const formData = new FormData();
+  formData.set("video", file);
+  formData.set("target", target);
+
+  const response = await fetch("/api/sticker-set/encode-webm", {
+    method: "POST",
+    body: formData,
+  });
+  if (!response.ok) {
+    const result: unknown = await response.json().catch(() => null);
+    const message =
+      result &&
+      typeof result === "object" &&
+      "error" in result &&
+      typeof result.error === "string"
+        ? result.error
+        : `WEBM conversion failed (${response.status}).`;
+    throw new Error(message);
+  }
+
+  const blob = await response.blob();
+  if (blob.size > maxSize) {
+    throw new Error(
+      `The converted WEBM exceeds Telegram's ${Math.round(maxSize / 1024)} KB limit.`,
+    );
+  }
+  const outputSignature = new Uint8Array(await blob.slice(0, WEBM_SIGNATURE.length).arrayBuffer());
+  if (
+    blob.type !== "video/webm" ||
+    !WEBM_SIGNATURE.every((byte, index) => outputSignature[index] === byte)
+  ) {
+    throw new Error("The server returned an invalid WEBM video.");
+  }
+
+  const baseName = file.name.replace(/\.[^.]+$/, "") || "emoji";
+  const converted = response.headers.get("X-Webm-Converted") === "1";
+  const trimmed = response.headers.get("X-Webm-Trimmed") === "1";
+
+  return {
+    file: new File([blob], `${baseName}.webm`, {
+      type: "video/webm",
+      lastModified: Date.now(),
+    }),
+    converted,
+    trimmed,
+  };
 };
 
 export const convertImageToWebm = async (

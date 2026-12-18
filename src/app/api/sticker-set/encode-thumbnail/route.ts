@@ -1,10 +1,13 @@
-import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import ffmpegPath from "ffmpeg-static";
 import { NextRequest, NextResponse } from "next/server";
 import { withAuth } from "@/lib/authenticate";
+import {
+  WEBM_SIGNATURE,
+  encodeWebmToSquare100,
+  runFfmpeg,
+} from "../webmEncoder";
 
 const MAX_REQUEST_SIZE = 2 * 1024 * 1024 + 64 * 1024;
 const MAX_FRAME_SIZE = 2 * 1024 * 1024;
@@ -13,59 +16,36 @@ const MAX_WEBM_SIZE = 32 * 1024;
 const MAX_OUTPUT_SIZE = 64 * 1024;
 const BITRATES = [32_000, 24_000, 16_000, 8_000];
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const WEBM_SIGNATURE = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
 
 export const runtime = "nodejs";
 
-const runFfmpeg = (args: string[]) =>
-  new Promise<void>((resolve, reject) => {
-    if (!ffmpegPath) {
-      reject(new Error("FFmpeg is not available on this server."));
-      return;
-    }
-
-    const child = spawn(ffmpegPath, args, {
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    let stderr = "";
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGKILL");
-    }, 15_000);
-
-    child.stderr.on("data", (chunk: Buffer | string) => {
-      stderr = `${stderr}${chunk}`.slice(-2000);
-    });
-    child.once("error", (error) => {
-      clearTimeout(timeout);
-      reject(error);
-    });
-    child.once("close", (code, signal) => {
-      clearTimeout(timeout);
-      if (timedOut) {
-        reject(new Error("VP9 thumbnail encoding exceeded the 15 second time limit."));
-      } else if (code !== 0) {
-        reject(new Error(stderr.trim() || `FFmpeg exited with ${signal ?? code}.`));
-      } else {
-        resolve();
-      }
-    });
-  });
-
-const encodeFile = async (
-  file: Buffer,
-  fileName: string,
-  createArgs: (inputPath: string, outputPath: string, bitrate: number) => string[],
-) => {
+const encodeFrame = async (frame: Buffer) => {
   const directory = await mkdtemp(join(tmpdir(), "fedun-thumbnail-"));
   try {
-    const inputPath = join(directory, fileName);
+    const inputPath = join(directory, "frame.png");
     const outputPath = join(directory, "thumbnail.webm");
-    await writeFile(inputPath, file);
+    await writeFile(inputPath, frame);
 
     for (const bitrate of BITRATES) {
-      await runFfmpeg(createArgs(inputPath, outputPath, bitrate));
+      await runFfmpeg([
+        "-hide_banner",
+        "-loglevel", "error",
+        "-y",
+        "-loop", "1",
+        "-framerate", "30",
+        "-i", inputPath,
+        "-t", "1",
+        "-an",
+        "-c:v", "libvpx-vp9",
+        "-deadline", "realtime",
+        "-cpu-used", "8",
+        "-row-mt", "1",
+        "-b:v", String(bitrate),
+        "-pix_fmt", "yuva420p",
+        "-auto-alt-ref", "0",
+        "-fs", String(MAX_OUTPUT_SIZE),
+        outputPath,
+      ], { timeoutMs: 15_000 });
 
       const output = await readFile(outputPath);
       if (output.byteLength <= MAX_WEBM_SIZE) return output;
@@ -77,46 +57,15 @@ const encodeFile = async (
   throw new Error("Could not encode this thumbnail under Telegram's 32 KB WEBM limit.");
 };
 
-const encodeFrame = (frame: Buffer) =>
-  encodeFile(frame, "frame.png", (inputPath, outputPath, bitrate) => [
-    "-hide_banner",
-    "-loglevel", "error",
-    "-y",
-    "-loop", "1",
-    "-framerate", "30",
-    "-i", inputPath,
-    "-t", "1",
-    "-an",
-    "-c:v", "libvpx-vp9",
-    "-deadline", "realtime",
-    "-cpu-used", "8",
-    "-row-mt", "1",
-    "-b:v", String(bitrate),
-    "-pix_fmt", "yuva420p",
-    "-auto-alt-ref", "0",
-    "-fs", String(MAX_OUTPUT_SIZE),
-    outputPath,
-  ]);
-
-const encodeStickerVideo = (video: Buffer) =>
-  encodeFile(video, "sticker.webm", (inputPath, outputPath, bitrate) => [
-    "-hide_banner",
-    "-loglevel", "error",
-    "-y",
-    "-i", inputPath,
-    "-t", "1",
-    "-an",
-    "-vf", "fps=30,scale=100:100:force_original_aspect_ratio=decrease,pad=100:100:(ow-iw)/2:(oh-ih)/2:color=black@0,format=yuva420p",
-    "-c:v", "libvpx-vp9",
-    "-deadline", "realtime",
-    "-cpu-used", "8",
-    "-row-mt", "1",
-    "-b:v", String(bitrate),
-    "-pix_fmt", "yuva420p",
-    "-auto-alt-ref", "0",
-    "-fs", String(MAX_OUTPUT_SIZE),
-    outputPath,
-  ]);
+const encodeStickerVideo = async (video: Buffer) => {
+  const result = await encodeWebmToSquare100(video, {
+    maxSize: MAX_WEBM_SIZE,
+    maxDuration: 1,
+    bitrates: BITRATES,
+    sizeLimitLabel: "32 KB WEBM thumbnail",
+  });
+  return result.buffer;
+};
 
 export const POST = withAuth(async (request: NextRequest) => {
   const contentLength = Number(request.headers.get("content-length"));

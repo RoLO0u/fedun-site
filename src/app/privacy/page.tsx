@@ -100,9 +100,10 @@ const PrivacyPolicyPage = () => {
         <p>
           When you add a sticker or upload a thumbnail, the file is sent to our application server
           and then to Telegram to apply the change. Image resizing and most conversions happen in
-          your browser. For some WEBM thumbnails, our server may encode a resized image frame or
-          an existing sticker video with FFmpeg, for example when browser encoding is unavailable
-          or does not meet Telegram&apos;s size limit. The server-side encoder uses temporary files
+          your browser. For some WEBM thumbnails and custom emoji videos, our server may encode a
+          resized image frame or video with FFmpeg, for example when browser encoding is unavailable
+          or to meet Telegram&apos;s custom emoji and size limits. The server-side encoder uses
+          temporary files
           and removes them after processing; uploaded files are not stored as separate records in
           our application database.
         </p>
