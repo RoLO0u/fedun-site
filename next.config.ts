@@ -5,6 +5,10 @@ const nextConfig: NextConfig = {
     ignoreDuringBuilds: true,
   },
   serverExternalPackages: ['geoip-lite', 'ffmpeg-static'],
+  outputFileTracingIncludes: {
+    "/api/sticker-set/encode-webm": ["./node_modules/ffmpeg-static/**/*"],
+    "/api/sticker-set/encode-thumbnail": ["./node_modules/ffmpeg-static/**/*"],
+  },
   images: {
     remotePatterns: [
       {
